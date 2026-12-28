@@ -190,29 +190,14 @@ test.describe("Video Capture Suite", () => {
     expect(counts.videoChunks).toBeGreaterThanOrEqual(1);
     expect(counts.videoFrames).toBeGreaterThanOrEqual(2);
 
-    // Go to Export tab -> export without subtitles
+    // Go to Export tab -> default is With Subtitles
     await page
       .locator("div.hidden.lg\\:flex")
       .getByRole("button", { name: /📥 Export/i })
       .click();
-    const downloadPromise = page.waitForEvent("download");
-    await page
-      .getByRole("button", { name: "Export Video (.webm)", exact: false })
-      .click();
-    const download = await downloadPromise;
-    expect(download.suggestedFilename()).toMatch(/\.webm$/);
-    expect(download.suggestedFilename()).not.toContain("-subtitled");
-    const filePath = await download.path();
-    const buf = fs.readFileSync(filePath!);
-    expect(buf.length).toBeGreaterThan(4);
-    expect(buf[0]).toBe(0x1a);
-    expect(buf[1]).toBe(0x45);
-    expect(buf[2]).toBe(0xdf);
-    expect(buf[3]).toBe(0xa3);
-    expect(buf.toString("latin1")).not.toContain("D_WEBVTT/SUBTITLES");
-
-    // Export with embedded subtitles (no burn-in)
-    await page.getByRole("button", { name: "With Subtitles", exact: true }).click();
+    await expect(
+      page.getByRole("button", { name: "With Subtitles", exact: true }),
+    ).toHaveAttribute("aria-pressed", "true");
     const subDownloadPromise = page.waitForEvent("download");
     await page
       .getByRole("button", { name: /Export Video \+ Subtitles \(\.webm\)/i })
@@ -230,6 +215,26 @@ test.describe("Video Capture Suite", () => {
     expect(subText).toContain("D_WEBVTT/SUBTITLES");
     expect(subText).toContain("Speaker 1: Hello world");
     expect(subText).toContain("(Hola mundo)");
+
+    // Export without subtitles
+    await page
+      .getByRole("button", { name: "Without Subtitles", exact: true })
+      .click();
+    const downloadPromise = page.waitForEvent("download");
+    await page
+      .getByRole("button", { name: "Export Video (.webm)", exact: false })
+      .click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toMatch(/\.webm$/);
+    expect(download.suggestedFilename()).not.toContain("-subtitled");
+    const filePath = await download.path();
+    const buf = fs.readFileSync(filePath!);
+    expect(buf.length).toBeGreaterThan(4);
+    expect(buf[0]).toBe(0x1a);
+    expect(buf[1]).toBe(0x45);
+    expect(buf[2]).toBe(0xdf);
+    expect(buf[3]).toBe(0xa3);
+    expect(buf.toString("latin1")).not.toContain("D_WEBVTT/SUBTITLES");
   });
 
   test("shares a single getDisplayMedia call when speaker-only audio and screen video are both enabled", async ({
@@ -1098,27 +1103,11 @@ test.describe("Video Capture Suite", () => {
     await expect(
       page.getByRole("button", { name: "Stitch as One", exact: true }),
     ).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      page.getByRole("button", { name: "With Subtitles", exact: true }),
+    ).toHaveAttribute("aria-pressed", "true");
 
-    // 1. Default: Stitch as One without subtitles -> single .webm file
-    const stitchedDownloadPromise = page.waitForEvent("download");
-    await page
-      .getByRole("button", { name: "Export Video (.webm)", exact: false })
-      .click();
-    const stitchedDownload = await stitchedDownloadPromise;
-    expect(stitchedDownload.suggestedFilename()).toMatch(/\.webm$/);
-    expect(stitchedDownload.suggestedFilename()).not.toContain("-part-");
-    const stitchedPath = await stitchedDownload.path();
-    const stitchedBuf = fs.readFileSync(stitchedPath!);
-    expect(stitchedBuf[0]).toBe(0x1a);
-    expect(stitchedBuf[1]).toBe(0x45);
-    expect(stitchedBuf[2]).toBe(0xdf);
-    expect(stitchedBuf[3]).toBe(0xa3);
-    expect(stitchedBuf.toString("latin1")).not.toContain("D_WEBVTT/SUBTITLES");
-
-    // 2. Stitch as One with subtitles -> single -subtitled.webm file containing D_WEBVTT/SUBTITLES
-    await page
-      .getByRole("button", { name: "With Subtitles", exact: true })
-      .click();
+    // 1. Default: Stitch as One with subtitles -> single -subtitled.webm file containing D_WEBVTT/SUBTITLES
     const stitchedSubPromise = page.waitForEvent("download");
     await page
       .getByRole("button", { name: /Export Video \+ Subtitles \(\.webm\)/i })
@@ -1134,10 +1123,26 @@ test.describe("Video Capture Suite", () => {
     expect(stitchedSubText).toContain("D_WEBVTT/SUBTITLES");
     expect(stitchedSubText).toContain("Speaker 1: Hello world");
 
-    // 3. Separate Parts -> triggers 2 downloads (-part-1 and -part-2)
+    // 2. Stitch as One without subtitles -> single .webm file
     await page
       .getByRole("button", { name: "Without Subtitles", exact: true })
       .click();
+    const stitchedDownloadPromise = page.waitForEvent("download");
+    await page
+      .getByRole("button", { name: "Export Video (.webm)", exact: false })
+      .click();
+    const stitchedDownload = await stitchedDownloadPromise;
+    expect(stitchedDownload.suggestedFilename()).toMatch(/\.webm$/);
+    expect(stitchedDownload.suggestedFilename()).not.toContain("-part-");
+    const stitchedPath = await stitchedDownload.path();
+    const stitchedBuf = fs.readFileSync(stitchedPath!);
+    expect(stitchedBuf[0]).toBe(0x1a);
+    expect(stitchedBuf[1]).toBe(0x45);
+    expect(stitchedBuf[2]).toBe(0xdf);
+    expect(stitchedBuf[3]).toBe(0xa3);
+    expect(stitchedBuf.toString("latin1")).not.toContain("D_WEBVTT/SUBTITLES");
+
+    // 3. Separate Parts -> triggers 2 downloads (-part-1 and -part-2)
     await page
       .getByRole("button", { name: "Separate Parts", exact: true })
       .click();
