@@ -26,6 +26,7 @@ export interface ChatPair {
   answer: string;
   timestamp: Date;
   images?: string[];
+  videoFrameCount?: number;
 }
 
 export interface AudioChunk {

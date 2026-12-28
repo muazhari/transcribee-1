@@ -79,6 +79,9 @@ export default function SessionPanel({
           role: "user" as const,
           content: chat.question,
           ...(chat.images?.length ? { images: chat.images } : {}),
+          ...(chat.videoFrameCount
+            ? { videoFrameCount: chat.videoFrameCount }
+            : {}),
         },
         { role: "assistant" as const, content: chat.answer },
       ]);

@@ -859,6 +859,7 @@ test.describe("Video Capture Suite", () => {
           typeof p.text === "string" && p.text.includes("[Video frame at"),
       ),
     ).toBe(true);
+    await expect(page.getByTitle("1 video context frame attached")).toBeVisible();
 
     // 2. Set Video Context ratio to 0% -> paste image from clipboard -> sends pasted image!
     await ratioInput.fill("0");
@@ -930,6 +931,35 @@ test.describe("Video Capture Suite", () => {
       thirdReqParts.some((p: any) => p.inlineData?.mimeType === "image/jpeg"),
     ).toBe(true);
     await expect(page.getByText(/Pinned frame @/i)).toBeHidden();
+    // Both the pasted image (msg 2) and pinned frame (msg 3) render thumbnails in their bubbles
+    await expect(page.locator('img[alt="Attached image 1"]')).toHaveCount(2);
+    // Only msg 1 had an extra video context frame badge
+    await expect(page.getByTitle("1 video context frame attached")).toHaveCount(
+      1,
+    );
+
+    // Attached image stays contained inside its chat bubble even at narrow width and opens a preview modal on click
+    const pinnedThumb = page.locator('img[alt="Attached image 1"]').last();
+    const overflowsBubble = await pinnedThumb.evaluate((img) => {
+      const bubble = img.closest("div.rounded-2xl");
+      if (!bubble) return true;
+      return (
+        img.getBoundingClientRect().right >
+        bubble.getBoundingClientRect().right + 1
+      );
+    });
+    expect(overflowsBubble).toBe(false);
+
+    await page
+      .getByRole("button", { name: "Preview attached image 1" })
+      .last()
+      .click();
+    const chatImgDialog = page.getByRole("dialog", {
+      name: "Chat image preview",
+    });
+    await expect(chatImgDialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(chatImgDialog).toBeHidden();
   });
 
   test("alerts when exporting video with no recording, and cleans up video stores on session delete", async ({

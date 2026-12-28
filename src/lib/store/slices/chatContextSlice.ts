@@ -4,6 +4,7 @@ export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   images?: string[];
+  videoFrameCount?: number;
 }
 
 export interface ChatContextState {

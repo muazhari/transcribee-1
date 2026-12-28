@@ -285,6 +285,14 @@ export default function ChatPanel({
 
     const framesToSend = contextFrames;
     const imagesToSend = pastedImages.map((img) => img.dataUrl);
+    const bubbleImages = [
+      ...(pinnedFrame ? [pinnedFrame.dataUrl] : []),
+      ...imagesToSend,
+    ];
+    // Exclude pinnedFrame from the count since its thumbnail is shown in bubbleImages
+    const contextFrameCount = pinnedFrame
+      ? framesToSend.filter((f) => f.id !== pinnedFrame.id).length
+      : framesToSend.length;
     const displayText = trimmed || "Please analyze the attached image(s).";
 
     setQuestion("");
@@ -294,7 +302,10 @@ export default function ChatPanel({
       appendChatMessage({
         role: "user",
         content: displayText,
-        ...(imagesToSend.length > 0 ? { images: imagesToSend } : {}),
+        ...(bubbleImages.length > 0 ? { images: bubbleImages } : {}),
+        ...(contextFrameCount > 0
+          ? { videoFrameCount: contextFrameCount }
+          : {}),
       }),
     );
     dispatch(setLoading(true));
@@ -354,7 +365,10 @@ export default function ChatPanel({
         question: displayText,
         answer: result,
         timestamp: new Date(),
-        ...(imagesToSend.length > 0 ? { images: imagesToSend } : {}),
+        ...(bubbleImages.length > 0 ? { images: bubbleImages } : {}),
+        ...(contextFrameCount > 0
+          ? { videoFrameCount: contextFrameCount }
+          : {}),
       });
     } catch (error: unknown) {
       if (clearGenRef.current !== clearGen) return;
@@ -372,7 +386,10 @@ export default function ChatPanel({
             question: displayText,
             answer: `${currentResponse} *(Chat cancelled)*`,
             timestamp: new Date(),
-            ...(imagesToSend.length > 0 ? { images: imagesToSend } : {}),
+            ...(bubbleImages.length > 0 ? { images: bubbleImages } : {}),
+            ...(contextFrameCount > 0
+              ? { videoFrameCount: contextFrameCount }
+              : {}),
           };
           if (isSameSession) {
             dispatch(
@@ -660,6 +677,7 @@ export default function ChatPanel({
             role={msg.role}
             content={msg.content}
             images={msg.images}
+            videoFrameCount={msg.videoFrameCount}
           />
         ))}
 
