@@ -2,11 +2,32 @@ import { db, Transcript, VideoChunk, VideoFrame } from "./db";
 import { triggerBlobDownload } from "../utils/exportUtils";
 import {
   buildSegmentSubtitleCues,
+  buildStitchedSubtitleCues,
   embedSubtitlesInWebm,
+  stitchWebmSegments,
+  type WebmSegmentInput,
 } from "../utils/webmSubtitles";
 
 export const TOKENS_PER_VIDEO_FRAME = 258;
-export const MAX_CHAT_VIDEO_FRAMES = 16;
+
+export const VIDEO_CONTEXT_RATIOS = [
+  { value: 0.1, label: "10%" },
+  { value: 0.25, label: "25%" },
+  { value: 0.5, label: "50%" },
+  { value: 0.75, label: "75%" },
+  { value: 1, label: "All (100%)" },
+] as const;
+
+export const DEFAULT_VIDEO_CONTEXT_RATIO = 0.25;
+
+export function getMaxContextFrames(
+  totalFrames: number,
+  ratio: number,
+): number {
+  if (totalFrames <= 0 || ratio <= 0) return 0;
+  if (ratio >= 1) return totalFrames;
+  return Math.max(1, Math.min(totalFrames, Math.ceil(totalFrames * ratio)));
+}
 
 export type VideoCaptureSource = "screen" | "camera";
 
@@ -123,7 +144,7 @@ export function computeFrameDiff(
 // Keep manual snapshots first, then evenly sample auto frames up to maxFrames.
 export function selectContextFrames(
   frames: VideoFrame[],
-  maxFrames: number = MAX_CHAT_VIDEO_FRAMES,
+  maxFrames: number,
 ): VideoFrame[] {
   if (maxFrames <= 0 || frames.length === 0) return [];
   const sorted = [...frames].sort((a, b) => a.timestamp - b.timestamp);
@@ -227,6 +248,7 @@ export function findNearestFrame(
 export interface ExportVideoOptions {
   withSubtitles?: boolean;
   transcripts?: Transcript[];
+  stitchParts?: boolean;
 }
 
 function selectPreferredMimeType(): string {
@@ -561,7 +583,9 @@ export class VideoCaptureManager {
     return frame;
   }
 
-  async captureSnapshotNow(isManual: boolean = true): Promise<VideoFrame | null> {
+  async captureSnapshotNow(
+    isManual: boolean = true,
+  ): Promise<VideoFrame | null> {
     if (!this.isCapturing) return null;
     return this.captureFrameInternal(isManual);
   }
@@ -659,7 +683,6 @@ export class VideoCaptureManager {
     return compileVideoSegments(chunks);
   }
 
-  // shortcut: multi-take sessions export one WebM per take; upgrade to client-side WebM muxing if single-file multi-take export is needed
   static async exportSessionVideos(
     sessionId: string,
     baseFilename: string,
@@ -670,7 +693,32 @@ export class VideoCaptureManager {
 
     const withSubtitles = Boolean(options?.withSubtitles);
     const transcripts = options?.transcripts ?? [];
+    const stitchParts = Boolean(options?.stitchParts);
     const suffix = withSubtitles ? "-subtitled" : "";
+
+    if (stitchParts && segments.length > 1) {
+      const inputs: WebmSegmentInput[] = await Promise.all(
+        segments.map(async (seg) => ({
+          bytes: new Uint8Array(await seg.blob.arrayBuffer()),
+          startTimestamp: seg.startTimestamp,
+          endTimestamp: seg.endTimestamp,
+        })),
+      );
+      const stitched = stitchWebmSegments(inputs);
+      const mimeType = segments[0].mimeType || "video/webm";
+      const outBytes = withSubtitles
+        ? embedSubtitlesInWebm(
+            stitched.bytes,
+            buildStitchedSubtitleCues(transcripts, stitched.timelineMap),
+          )
+        : stitched.bytes;
+      const outBlob = new Blob([outBytes], { type: mimeType });
+      triggerBlobDownload(
+        URL.createObjectURL(outBlob),
+        `${baseFilename}${suffix}.webm`,
+      );
+      return true;
+    }
 
     for (let idx = 0; idx < segments.length; idx++) {
       const seg = segments[idx];
@@ -693,6 +741,10 @@ export class VideoCaptureManager {
         triggerBlobDownload(URL.createObjectURL(outBlob), filename);
       } else {
         triggerBlobDownload(URL.createObjectURL(seg.blob), filename);
+      }
+
+      if (segments.length > 1 && idx < segments.length - 1) {
+        await new Promise((r) => setTimeout(r, 120));
       }
     }
     return true;

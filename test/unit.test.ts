@@ -22,12 +22,15 @@ import {
   compileVideoSegments,
   computeFrameDiff,
   findNearestFrame,
+  getMaxContextFrames,
   getVideoTimeRanges,
   selectContextFrames,
 } from "../src/lib/services/videoCapture";
 import {
   buildSegmentSubtitleCues,
+  buildStitchedSubtitleCues,
   embedSubtitlesInWebm,
+  stitchWebmSegments,
 } from "../src/lib/utils/webmSubtitles";
 import { VideoChunk, VideoFrame } from "../src/lib/services/db";
 
@@ -464,6 +467,16 @@ describe("videoCapture helpers", () => {
     }
   });
 
+  test("getMaxContextFrames scales frame count by ratio and handles edge cases", () => {
+    assert.equal(getMaxContextFrames(0, 0.5), 0);
+    assert.equal(getMaxContextFrames(10, 0), 0);
+    assert.equal(getMaxContextFrames(1, 0.1), 1);
+    assert.equal(getMaxContextFrames(10, 0.25), 3);
+    assert.equal(getMaxContextFrames(20, 0.5), 10);
+    assert.equal(getMaxContextFrames(20, 0.75), 15);
+    assert.equal(getMaxContextFrames(20, 1), 20);
+  });
+
   test("findNearestFrame picks latest frame within lookahead window and respects videoRanges", () => {
     const frames: VideoFrame[] = [
       { id: "f1", sessionId: "s", timestamp: 1000, dataUrl: "", width: 1, height: 1 },
@@ -655,5 +668,253 @@ describe("webmSubtitles", () => {
       embedSubtitlesInWebm(garbage, [{ startMs: 0, endMs: 1000, text: "Hi" }]),
       garbage,
     );
+  });
+
+  const buildCustomWebm = (opts: {
+    tracks: Array<{ num: number; uid: number; type: number; codec: string }>;
+    clusters: Array<{
+      ts: number;
+      blocks: Array<{ track: number; relMs: number; payload: number[] }>;
+    }>;
+    unknownSizes?: boolean;
+  }): Uint8Array<ArrayBuffer> => {
+    const concat = (...parts: Uint8Array[]) => {
+      const total = parts.reduce((sum, p) => sum + p.byteLength, 0);
+      const out = new Uint8Array(total);
+      let off = 0;
+      for (const p of parts) {
+        out.set(p, off);
+        off += p.byteLength;
+      }
+      return out;
+    };
+    const vint = (val: number) => Uint8Array.of(0x80 | val);
+    const elem = (id: number[], payload: Uint8Array, unknown = false) =>
+      concat(
+        Uint8Array.from(id),
+        unknown ? Uint8Array.of(0xff) : vint(payload.byteLength),
+        payload,
+      );
+    const uintBytes = (v: number) => {
+      if (v <= 0) return Uint8Array.of(0);
+      const out: number[] = [];
+      let rem = v;
+      while (rem > 0) {
+        out.unshift(rem % 256);
+        rem = Math.floor(rem / 256);
+      }
+      return Uint8Array.from(out);
+    };
+
+    const ebml = elem(
+      [0x1a, 0x45, 0xdf, 0xa3],
+      elem([0x42, 0x82], new TextEncoder().encode("webm")),
+    );
+    const info = elem(
+      [0x15, 0x49, 0xa9, 0x66],
+      elem([0x2a, 0xd7, 0xb1], Uint8Array.of(0x0f, 0x42, 0x40)),
+    );
+    const tracks = elem(
+      [0x16, 0x54, 0xae, 0x6b],
+      concat(
+        ...opts.tracks.map((t) =>
+          elem(
+            [0xae],
+            concat(
+              elem([0xd7], Uint8Array.of(t.num)),
+              elem([0x73, 0xc5], Uint8Array.of(t.uid)),
+              elem([0x83], Uint8Array.of(t.type)),
+              elem([0x86], new TextEncoder().encode(t.codec)),
+            ),
+          ),
+        ),
+      ),
+    );
+    const clusters = opts.clusters.map((c) =>
+      elem(
+        [0x1f, 0x43, 0xb6, 0x75],
+        concat(
+          elem([0xe7], uintBytes(c.ts)),
+          ...c.blocks.map((b) => {
+            const relU = b.relMs < 0 ? b.relMs + 0x10000 : b.relMs;
+            return elem(
+              [0xa3],
+              Uint8Array.of(
+                0x80 | b.track,
+                (relU >> 8) & 0xff,
+                relU & 0xff,
+                0x80,
+                ...b.payload,
+              ),
+            );
+          }),
+        ),
+        Boolean(opts.unknownSizes),
+      ),
+    );
+    const seg = elem(
+      [0x18, 0x53, 0x80, 0x67],
+      concat(info, tracks, ...clusters),
+      Boolean(opts.unknownSizes),
+    );
+    return concat(ebml, seg);
+  };
+
+  test("stitchWebmSegments passes through single segment and falls back cleanly on non-WebM bytes", () => {
+    const single = buildMinimalWebm(false);
+    const oneRes = stitchWebmSegments([
+      { bytes: single, startTimestamp: 2000, endTimestamp: 5000 },
+    ]);
+    assert.strictEqual(oneRes.bytes, single);
+    assert.deepEqual(oneRes.timelineMap, [
+      {
+        sourceStartMs: 2000,
+        sourceEndMs: 5000,
+        stitchedStartMs: 0,
+        stitchedEndMs: 3000,
+      },
+    ]);
+
+    const stubA = Uint8Array.of(0x1a, 0x45, 0xdf, 0xa3, 1, 2);
+    const stubB = Uint8Array.of(0x1a, 0x45, 0xdf, 0xa3, 3, 4);
+    const fallback = stitchWebmSegments([
+      { bytes: stubA, startTimestamp: 0, endTimestamp: 1000 },
+      { bytes: stubB, startTimestamp: 4000, endTimestamp: 6000 },
+    ]);
+    assert.deepEqual(
+      Array.from(fallback.bytes),
+      [0x1a, 0x45, 0xdf, 0xa3, 1, 2, 0x1a, 0x45, 0xdf, 0xa3, 3, 4],
+    );
+    assert.equal(fallback.timelineMap[1].stitchedStartMs, 1000);
+    assert.equal(fallback.timelineMap[1].stitchedEndMs, 3000);
+  });
+
+  test("stitchWebmSegments merges clusters monotonically, writes Duration, and remaps swapped track numbers", () => {
+    const part1 = buildCustomWebm({
+      tracks: [
+        { num: 1, uid: 0x11, type: 1, codec: "V_VP8" },
+        { num: 2, uid: 0x12, type: 2, codec: "A_OPUS" },
+      ],
+      clusters: [
+        {
+          ts: 0,
+          blocks: [
+            { track: 1, relMs: 0, payload: [0xaa, 0x01] },
+            { track: 2, relMs: 500, payload: [0xbb, 0x01] },
+          ],
+        },
+      ],
+      unknownSizes: true,
+    });
+    const part2 = buildCustomWebm({
+      tracks: [
+        { num: 1, uid: 0x21, type: 2, codec: "A_OPUS" },
+        { num: 2, uid: 0x22, type: 1, codec: "V_VP8" },
+      ],
+      clusters: [
+        {
+          ts: 100,
+          blocks: [
+            { track: 2, relMs: 0, payload: [0xaa, 0x02] },
+            { track: 1, relMs: 200, payload: [0xbb, 0x02] },
+          ],
+        },
+      ],
+      unknownSizes: true,
+    });
+
+    const stitched = stitchWebmSegments([
+      { bytes: part1, startTimestamp: 0, endTimestamp: 600 },
+      { bytes: part2, startTimestamp: 5000, endTimestamp: 5500 },
+    ]);
+
+    assert.equal(stitched.bytes[0], 0x1a);
+    assert.equal(stitched.bytes[1], 0x45);
+    assert.equal(stitched.bytes[2], 0xdf);
+    assert.equal(stitched.bytes[3], 0xa3);
+    // Duration element ID 0x44 0x89 present in Info
+    const hasDurationId = stitched.bytes.some(
+      (b, idx) => b === 0x44 && stitched.bytes[idx + 1] === 0x89,
+    );
+    assert.ok(hasDurationId);
+
+    // Timeline map is contiguous: part1 = 500 + 33 = 533ms, part2 starts at 533ms
+    assert.equal(stitched.timelineMap.length, 2);
+    assert.equal(stitched.timelineMap[0].stitchedStartMs, 0);
+    assert.equal(stitched.timelineMap[0].stitchedEndMs, 533);
+    assert.equal(stitched.timelineMap[1].stitchedStartMs, 533);
+    assert.equal(stitched.timelineMap[1].stitchedEndMs, 533 + 233);
+
+    // Verify swapped Part 2 video block (0xaa 0x02) was remapped to Track 1 (0x81)
+    // and audio block (0xbb 0x02) was remapped to Track 2 (0x82)
+    const v2Idx = stitched.bytes.findIndex(
+      (b, i) => b === 0xaa && stitched.bytes[i + 1] === 0x02,
+    );
+    assert.ok(v2Idx > 4);
+    assert.equal(stitched.bytes[v2Idx - 4], 0x81);
+    const a2Idx = stitched.bytes.findIndex(
+      (b, i) => b === 0xbb && stitched.bytes[i + 1] === 0x02,
+    );
+    assert.ok(a2Idx > 4);
+    assert.equal(stitched.bytes[a2Idx - 4], 0x82);
+
+    // Verify Part 2 cluster timestamp was shifted to 533 (0x02 0x15)
+    const hasShiftedClusterTs = stitched.bytes.some(
+      (b, i) =>
+        b === 0xe7 &&
+        stitched.bytes[i + 1] === 0x82 &&
+        stitched.bytes[i + 2] === 0x02 &&
+        stitched.bytes[i + 3] === 0x15,
+    );
+    assert.ok(hasShiftedClusterTs);
+  });
+
+  test("buildStitchedSubtitleCues maps parts onto stitched timeline, skips gaps, clamps overlaps, and embeds cleanly", () => {
+    const part1 = buildMinimalWebm(false);
+    const part2 = buildMinimalWebm(false);
+    const stitched = stitchWebmSegments([
+      { bytes: part1, startTimestamp: 0, endTimestamp: 1000 },
+      { bytes: part2, startTimestamp: 10000, endTimestamp: 12000 },
+    ]);
+
+    const part2Start = stitched.timelineMap[1].stitchedStartMs;
+    const cues = buildStitchedSubtitleCues(
+      [
+        makeTranscript("p1", {
+          speakerId: "1",
+          startTimestamp: 100,
+          endTimestamp: 5000, // bleeds past part 1 end -> must be clamped to part2Start
+          text: "Part one line",
+        }),
+        makeTranscript("gap", {
+          speakerId: "2",
+          startTimestamp: 4000,
+          endTimestamp: 6000,
+          text: "Gap line",
+        }),
+        makeTranscript("p2", {
+          speakerId: "2",
+          startTimestamp: 10100,
+          endTimestamp: 10900,
+          text: "Part two line",
+        }),
+      ],
+      stitched.timelineMap,
+    );
+
+    assert.equal(cues.length, 2);
+    assert.equal(cues[0].startMs, 100);
+    assert.equal(cues[0].endMs, part2Start);
+    assert.equal(cues[0].text, "Speaker 1: Part one line");
+    assert.equal(cues[1].startMs, part2Start + 100);
+    assert.equal(cues[1].endMs, part2Start + 900);
+    assert.equal(cues[1].text, "Speaker 2: Part two line");
+
+    const muxed = embedSubtitlesInWebm(stitched.bytes, cues);
+    const text = Buffer.from(muxed).toString("latin1");
+    assert.ok(text.includes("D_WEBVTT/SUBTITLES"));
+    assert.ok(text.includes("Speaker 1: Part one line"));
+    assert.ok(text.includes("Speaker 2: Part two line"));
+    assert.ok(!text.includes("Gap line"));
   });
 });

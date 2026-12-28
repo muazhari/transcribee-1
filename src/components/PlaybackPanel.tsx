@@ -32,6 +32,7 @@ interface WebkitDocument extends Document {
 }
 
 const SPEED_RATES = [0.5, 1.0, 1.25, 1.5, 2.0] as const;
+const FS_HIDE_DELAY_MS = 2500;
 
 export default function PlaybackPanel({
   initialSeekMs = null,
@@ -63,9 +64,18 @@ export default function PlaybackPanel({
   const isInteractingFsControlsRef = useRef(false);
   const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
   const lastPointerTypeRef = useRef<string>("mouse");
+  const lastFsHideAtRef = useRef(0);
+  const latestTimeMsRef = useRef(0);
+  const latestIsPlayingRef = useRef(false);
+  const latestPlaybackRateRef = useRef(1);
+  const activeSegmentRef = useRef<VideoSegmentWithUrl | null>(null);
+  const hasAudioRef = useRef(false);
+  const videoSegmentsRef = useRef<VideoSegmentWithUrl[]>([]);
 
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [videoSegments, setVideoSegments] = useState<VideoSegmentWithUrl[]>([]);
+  const [lastSegmentId, setLastSegmentId] = useState<string | null>(null);
+  const [isInPip, setIsInPip] = useState(false);
   const [loadingAudio, setLoadingAudio] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -123,6 +133,82 @@ export default function PlaybackPanel({
   const activeSegment =
     activeSegmentIndex !== -1 ? videoSegments[activeSegmentIndex] : null;
   const hasActiveSegment = Boolean(activeSegment);
+  const displaySegment =
+    activeSegment ??
+    (lastSegmentId
+      ? videoSegments.find((s) => s.segmentId === lastSegmentId)
+      : undefined) ??
+    videoSegments[0] ??
+    null;
+
+  // Keep fresh refs for media event handlers (never read/written during render)
+  useEffect(() => {
+    latestTimeMsRef.current = timeMs;
+  }, [timeMs]);
+
+  useEffect(() => {
+    latestIsPlayingRef.current = isPlaying;
+  }, [isPlaying]);
+
+  useEffect(() => {
+    latestPlaybackRateRef.current = playbackRate;
+  }, [playbackRate]);
+
+  useEffect(() => {
+    activeSegmentRef.current = activeSegment;
+    if (activeSegment) {
+      Promise.resolve().then(() => setLastSegmentId(activeSegment.segmentId));
+    }
+  }, [activeSegment]);
+
+  useEffect(() => {
+    hasAudioRef.current = hasAudio;
+  }, [hasAudio]);
+
+  useEffect(() => {
+    videoSegmentsRef.current = videoSegments;
+  }, [videoSegments]);
+
+  // Track PiP lifecycle and exit PiP if video stage is hidden or unmounted
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !showVideo || !hasVideo) {
+      Promise.resolve().then(() => setIsInPip(false));
+      return;
+    }
+    const handleEnterPip = () => setIsInPip(true);
+    const handleLeavePip = () => setIsInPip(false);
+    video.addEventListener("enterpictureinpicture", handleEnterPip);
+    video.addEventListener("leavepictureinpicture", handleLeavePip);
+    return () => {
+      video.removeEventListener("enterpictureinpicture", handleEnterPip);
+      video.removeEventListener("leavepictureinpicture", handleLeavePip);
+    };
+  }, [showVideo, hasVideo, displaySegment?.segmentId]);
+
+  useEffect(() => {
+    if (showVideo) return;
+    if (
+      typeof document !== "undefined" &&
+      document.pictureInPictureElement &&
+      document.pictureInPictureElement === videoRef.current
+    ) {
+      document.exitPictureInPicture().catch(() => {});
+    }
+  }, [showVideo]);
+
+  useEffect(() => {
+    const videoEl = videoRef.current;
+    return () => {
+      if (
+        typeof document !== "undefined" &&
+        document.pictureInPictureElement &&
+        document.pictureInPictureElement === videoEl
+      ) {
+        document.exitPictureInPicture().catch(() => {});
+      }
+    };
+  }, []);
 
   // Fallback segment shown when user clicks "Jump to video" in a gap
   const nearestVideoSegment = useMemo(() => {
@@ -146,11 +232,10 @@ export default function PlaybackPanel({
   }, []);
 
   const scheduleFsHide = useCallback(
-    (delayMs = 3000) => {
+    (delayMs = FS_HIDE_DELAY_MS) => {
       clearFsHideTimer();
       if (
         !isFullscreen ||
-        !isPlaying ||
         !hasActiveSegment ||
         isHoveringFsControlsRef.current ||
         isInteractingFsControlsRef.current
@@ -162,11 +247,13 @@ export default function PlaybackPanel({
           !isHoveringFsControlsRef.current &&
           !isInteractingFsControlsRef.current
         ) {
+          lastFsHideAtRef.current = Date.now();
+          isHoveringFsControlsRef.current = false;
           setShowFsControls(false);
         }
       }, delayMs);
     },
-    [clearFsHideTimer, isFullscreen, isPlaying, hasActiveSegment],
+    [clearFsHideTimer, isFullscreen, hasActiveSegment],
   );
 
   // Track fullscreen state for videoContainerRef
@@ -197,10 +284,10 @@ export default function PlaybackPanel({
 
   const revealFsControls = useCallback(() => {
     setShowFsControls(true);
-    scheduleFsHide(3000);
+    scheduleFsHide(FS_HIDE_DELAY_MS);
   }, [scheduleFsHide]);
 
-  // Keep fullscreen controls visible when paused, exited, or in a video gap; auto-hide during playback
+  // Keep fullscreen controls visible outside fullscreen or in a video gap; auto-hide on mouse inactivity
   useEffect(() => {
     if (!isFullscreen) {
       clearFsHideTimer();
@@ -210,13 +297,49 @@ export default function PlaybackPanel({
       Promise.resolve().then(() => setShowFsControls(true));
       return;
     }
-    if (!isPlaying || !hasActiveSegment) {
+    if (!hasActiveSegment) {
       clearFsHideTimer();
       Promise.resolve().then(() => setShowFsControls(true));
       return;
     }
-    scheduleFsHide(3000);
-  }, [isFullscreen, isPlaying, hasActiveSegment, clearFsHideTimer, scheduleFsHide]);
+    scheduleFsHide(FS_HIDE_DELAY_MS);
+  }, [isFullscreen, hasActiveSegment, clearFsHideTimer, scheduleFsHide]);
+
+  // Track mouse/pointer movement reliably across window while fullscreen
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const handleMove = (e: MouseEvent | PointerEvent) => {
+      const prev = lastPointerPosRef.current;
+      if (!prev) {
+        lastPointerPosRef.current = { x: e.clientX, y: e.clientY };
+        if (Date.now() - lastFsHideAtRef.current > 200) {
+          revealFsControls();
+        }
+        return;
+      }
+      if (Math.hypot(e.clientX - prev.x, e.clientY - prev.y) > 1) {
+        lastPointerPosRef.current = { x: e.clientX, y: e.clientY };
+        revealFsControls();
+      }
+    };
+    const handleDocLeave = () => {
+      isHoveringFsControlsRef.current = false;
+      if (hasActiveSegment && !isInteractingFsControlsRef.current) {
+        scheduleFsHide(500);
+      }
+    };
+    window.addEventListener("mousemove", handleMove);
+    window.addEventListener("pointermove", handleMove);
+    document.documentElement.addEventListener("mouseleave", handleDocLeave);
+    return () => {
+      window.removeEventListener("mousemove", handleMove);
+      window.removeEventListener("pointermove", handleMove);
+      document.documentElement.removeEventListener(
+        "mouseleave",
+        handleDocLeave,
+      );
+    };
+  }, [isFullscreen, hasActiveSegment, revealFsControls, scheduleFsHide]);
 
   // Clear slider/button drag state on global pointer release while fullscreen
   useEffect(() => {
@@ -225,7 +348,7 @@ export default function PlaybackPanel({
       if (!isInteractingFsControlsRef.current) return;
       isInteractingFsControlsRef.current = false;
       if (!isHoveringFsControlsRef.current) {
-        scheduleFsHide(3000);
+        scheduleFsHide(FS_HIDE_DELAY_MS);
       }
     };
     window.addEventListener("pointerup", handlePointerRelease);
@@ -254,6 +377,7 @@ export default function PlaybackPanel({
       Promise.resolve().then(() => {
         setAudioUrl(null);
         setVideoSegments([]);
+        setLastSegmentId(null);
       });
       return;
     }
@@ -280,6 +404,7 @@ export default function PlaybackPanel({
         videoUrlsRef.current = withUrls.map((s) => s.url);
         setAudioUrl(url);
         setVideoSegments(withUrls);
+        setLastSegmentId(withUrls[0]?.segmentId ?? null);
         setCurrentTime(0);
         setDuration(0);
         setIsPlaying(false);
@@ -298,41 +423,91 @@ export default function PlaybackPanel({
     };
   }, [activeSessionId]);
 
+  const syncLoadedVideoToTimeline = useCallback((video: HTMLVideoElement) => {
+    const seg = activeSegmentRef.current;
+    if (!seg) {
+      if (!video.paused) video.pause();
+      return;
+    }
+    const targetLocal = Math.max(
+      0,
+      latestTimeMsRef.current / 1000 - seg.startTimestamp / 1000,
+    );
+    video.playbackRate = latestPlaybackRateRef.current;
+    if (video.readyState >= 1 && Math.abs(video.currentTime - targetLocal) > 0.05) {
+      try {
+        video.currentTime = targetLocal;
+      } catch {
+        // ignore if metadata not yet seekable
+      }
+    }
+    if (hasAudioRef.current) {
+      if (latestIsPlayingRef.current && video.paused) {
+        video.play().catch(() => {});
+      } else if (!latestIsPlayingRef.current && !video.paused) {
+        video.pause();
+      }
+    } else if (latestIsPlayingRef.current && video.paused) {
+      video.play().catch(() => {});
+    }
+  }, []);
+
   const applySeek = useCallback(
     (seconds: number, autoPlay = false) => {
       const safeSec = Math.max(0, seconds);
+      const targetMs = safeSec * 1000;
+      latestTimeMsRef.current = targetMs;
       setCurrentTime(safeSec);
 
       const audio = audioRef.current;
       const video = videoRef.current;
+      const targetSeg =
+        videoSegments.find(
+          (s) => targetMs >= s.startTimestamp && targetMs <= s.endTimestamp,
+        ) ??
+        (safeSec === 0 && videoSegments[0]?.startTimestamp === 0
+          ? videoSegments[0]
+          : null);
 
       if (hasAudio && audio) {
         audio.currentTime = safeSec;
-        if (video && activeSegment) {
+        if (
+          video &&
+          targetSeg &&
+          targetSeg.segmentId === activeSegment?.segmentId &&
+          video.readyState >= 1
+        ) {
           const localTime = Math.max(
             0,
-            safeSec - activeSegment.startTimestamp / 1000,
+            safeSec - targetSeg.startTimestamp / 1000,
           );
-          video.currentTime = localTime;
+          try {
+            video.currentTime = localTime;
+          } catch {
+            // ignore if metadata not yet loaded
+          }
         }
         if (autoPlay && audio.paused) {
           audio.play().catch((err) => console.error("Playback failed:", err));
         }
       } else if (video) {
-        const targetSeg =
-          videoSegments.find(
-            (s) =>
-              safeSec * 1000 >= s.startTimestamp &&
-              safeSec * 1000 <= s.endTimestamp,
-          ) ?? videoSegments[0];
-        if (targetSeg) {
+        if (
+          targetSeg &&
+          targetSeg.segmentId === activeSegment?.segmentId &&
+          video.readyState >= 1
+        ) {
           const localTime = Math.max(
             0,
             safeSec - targetSeg.startTimestamp / 1000,
           );
-          video.currentTime = localTime;
+          try {
+            video.currentTime = localTime;
+          } catch {
+            // ignore if metadata not yet loaded
+          }
         }
         if (autoPlay && video.paused) {
+          latestIsPlayingRef.current = true;
           video
             .play()
             .catch((err) => console.error("Video playback failed:", err));
@@ -346,7 +521,7 @@ export default function PlaybackPanel({
   useEffect(() => {
     if (audioRef.current) audioRef.current.playbackRate = playbackRate;
     if (videoRef.current) videoRef.current.playbackRate = playbackRate;
-  }, [playbackRate, audioUrl, activeSegment?.url]);
+  }, [playbackRate, audioUrl, displaySegment?.url]);
 
   // Sync volume & mute (when audio is master clock, video is always muted to avoid echo)
   useEffect(() => {
@@ -358,18 +533,26 @@ export default function PlaybackPanel({
       videoRef.current.muted = hasAudio ? true : isMuted;
       if (!hasAudio) videoRef.current.volume = volume;
     }
-  }, [volume, isMuted, hasAudio, audioUrl, activeSegment?.url]);
+  }, [volume, isMuted, hasAudio, audioUrl, displaySegment?.url]);
 
   // Sync video element clock to audio master clock
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || !hasAudio || !activeSegment) return;
+    if (!video || !hasAudio) return;
+
+    if (!activeSegment) {
+      if (!video.paused) video.pause();
+      return;
+    }
+
+    if (video.readyState < 1) return;
 
     const localTime = Math.max(
       0,
       timeMs / 1000 - activeSegment.startTimestamp / 1000,
     );
-    if (Math.abs(video.currentTime - localTime) > 0.35) {
+    const driftThreshold = isPlaying ? 0.35 : 0.05;
+    if (Math.abs(video.currentTime - localTime) > driftThreshold) {
       try {
         video.currentTime = localTime;
       } catch {
@@ -663,24 +846,31 @@ export default function PlaybackPanel({
                     Hide
                   </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowCaptions((prev) => !prev)}
-                  aria-pressed={showCaptions}
-                  className={`px-2 py-1 rounded-lg text-[0.625rem] font-bold border transition-colors cursor-pointer ${
-                    showCaptions
-                      ? "bg-violet-600/25 border-violet-500/40 text-violet-200"
-                      : "bg-neutral-900 border-white/10 text-neutral-400 hover:text-white"
-                  }`}
-                >
-                  CC
-                </button>
+                {showVideo && (
+                  <button
+                    type="button"
+                    onClick={() => setShowCaptions((prev) => !prev)}
+                    aria-pressed={showCaptions}
+                    className={`px-2 py-1 rounded-lg text-[0.625rem] font-bold border transition-colors cursor-pointer ${
+                      showCaptions
+                        ? "bg-violet-600/25 border-violet-500/40 text-violet-200"
+                        : "bg-neutral-900 border-white/10 text-neutral-400 hover:text-white"
+                    }`}
+                  >
+                    CC
+                  </button>
+                )}
                 {canPip && showVideo && (
                   <button
                     type="button"
+                    aria-pressed={isInPip}
                     onClick={handleTogglePip}
                     title="Picture in Picture"
-                    className="px-2 py-1 rounded-lg text-[0.625rem] font-bold bg-neutral-900 border border-white/10 text-neutral-300 hover:text-white cursor-pointer"
+                    className={`px-2 py-1 rounded-lg text-[0.625rem] font-bold border transition-colors cursor-pointer ${
+                      isInPip
+                        ? "bg-violet-600/25 border-violet-500/40 text-violet-200"
+                        : "bg-neutral-900 border-white/10 text-neutral-300 hover:text-white"
+                    }`}
                   >
                     PiP
                   </button>
@@ -723,6 +913,10 @@ export default function PlaybackPanel({
                   isFullscreen
                     ? (e) => {
                         lastPointerTypeRef.current = e.pointerType;
+                        lastPointerPosRef.current = {
+                          x: e.clientX,
+                          y: e.clientY,
+                        };
                         revealFsControls();
                       }
                     : undefined
@@ -732,11 +926,10 @@ export default function PlaybackPanel({
                     ? () => {
                         isHoveringFsControlsRef.current = false;
                         if (
-                          isPlaying &&
                           hasActiveSegment &&
                           !isInteractingFsControlsRef.current
                         ) {
-                          scheduleFsHide(600);
+                          scheduleFsHide(500);
                         }
                       }
                     : undefined
@@ -744,67 +937,72 @@ export default function PlaybackPanel({
                 onFocusCapture={isFullscreen ? revealFsControls : undefined}
                 className={`relative isolate bg-black flex items-center justify-center overflow-hidden ${
                   isFullscreen
-                    ? `w-full h-full max-h-none aspect-auto ${isPlaying && !showFsControls ? "cursor-none" : ""}`
+                    ? `w-full h-full max-h-none aspect-auto ${!showFsControls ? "cursor-none" : ""}`
                     : "w-full max-h-[42vh] aspect-video mx-auto"
                 }`}
               >
-                {activeSegment ? (
-                  <video
-                    ref={videoRef}
-                    src={activeSegment.url}
-                    muted={hasAudio ? true : isMuted}
-                    playsInline
-                    onClick={
-                      isFullscreen
-                        ? () => {
-                            if (
-                              lastPointerTypeRef.current === "touch" &&
-                              !showFsControls
-                            ) {
-                              revealFsControls();
-                              return;
-                            }
-                            handlePlayPause();
+                <video
+                  ref={videoRef}
+                  src={displaySegment?.url}
+                  preload="auto"
+                  muted={hasAudio ? true : isMuted}
+                  playsInline
+                  onClick={
+                    isFullscreen && activeSegment
+                      ? () => {
+                          if (
+                            lastPointerTypeRef.current === "touch" &&
+                            !showFsControls
+                          ) {
                             revealFsControls();
+                            return;
                           }
-                        : undefined
+                          handlePlayPause();
+                          revealFsControls();
+                        }
+                      : undefined
+                  }
+                  onPlay={() => {
+                    if (!hasAudioRef.current) setIsPlaying(true);
+                  }}
+                  onPause={() => {
+                    if (!hasAudioRef.current) setIsPlaying(false);
+                  }}
+                  onEnded={() => {
+                    if (!hasAudioRef.current) setIsPlaying(false);
+                  }}
+                  onTimeUpdate={(e) => {
+                    const seg = activeSegmentRef.current;
+                    if (!hasAudioRef.current && seg) {
+                      setCurrentTime(
+                        seg.startTimestamp / 1000 + e.currentTarget.currentTime,
+                      );
                     }
-                    onPlay={() => {
-                      if (!hasAudio) setIsPlaying(true);
-                    }}
-                    onPause={() => {
-                      if (!hasAudio) setIsPlaying(false);
-                    }}
-                    onEnded={() => {
-                      if (!hasAudio) setIsPlaying(false);
-                    }}
-                    onTimeUpdate={(e) => {
-                      if (!hasAudio) {
-                        setCurrentTime(
-                          activeSegment.startTimestamp / 1000 +
-                            e.currentTarget.currentTime,
-                        );
-                      }
-                    }}
-                    onLoadedMetadata={(e) => {
-                      if (!hasAudio) {
-                        handleMediaReady(
-                          activeSegment.startTimestamp / 1000 +
-                            e.currentTarget.duration,
-                        );
-                      } else {
-                        const localTime = Math.max(
-                          0,
-                          timeMs / 1000 - activeSegment.startTimestamp / 1000,
-                        );
-                        e.currentTarget.currentTime = localTime;
-                        e.currentTarget.playbackRate = playbackRate;
-                      }
-                    }}
-                    className={`relative z-0 block w-full h-full object-contain ${isFullscreen && !(isPlaying && !showFsControls) ? "cursor-pointer" : ""}`}
-                  />
-                ) : (
-                  <div className="relative z-10 flex flex-col items-center justify-center gap-2 p-6 text-center text-neutral-400">
+                  }}
+                  onLoadedMetadata={(e) => {
+                    const seg = activeSegmentRef.current;
+                    if (!hasAudioRef.current && seg) {
+                      const allSegs = videoSegmentsRef.current;
+                      const maxEndSec =
+                        (allSegs[allSegs.length - 1]?.endTimestamp ?? 0) / 1000;
+                      handleMediaReady(
+                        Math.max(
+                          seg.startTimestamp / 1000 + e.currentTarget.duration,
+                          maxEndSec,
+                        ),
+                      );
+                    }
+                    syncLoadedVideoToTimeline(e.currentTarget);
+                  }}
+                  onLoadedData={(e) => {
+                    syncLoadedVideoToTimeline(e.currentTarget);
+                  }}
+                  className={`relative z-0 block w-full h-full object-contain ${
+                    activeSegment ? "" : "opacity-0 pointer-events-none"
+                  } ${isFullscreen && showFsControls && activeSegment ? "cursor-pointer" : ""}`}
+                />
+                {!activeSegment && (
+                  <div className="absolute inset-0 z-10 bg-black flex flex-col items-center justify-center gap-2 p-6 text-center text-neutral-400">
                     <span className="text-sm font-medium">
                       No video at {formatMsToTime(timeMs)}
                     </span>

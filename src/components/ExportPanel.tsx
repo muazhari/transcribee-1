@@ -3,7 +3,10 @@
 import React, { useEffect, useState } from "react";
 import { useAppSelector } from "../lib/store/storeHooks";
 import { AudioCaptureManager } from "../lib/services/audioCapture";
-import { VideoCaptureManager } from "../lib/services/videoCapture";
+import {
+  getVideoTimeRanges,
+  VideoCaptureManager,
+} from "../lib/services/videoCapture";
 import { db } from "../lib/services/db";
 import {
   generateSrtContent,
@@ -18,30 +21,43 @@ export default function ExportPanel() {
     (state) => state.persistence.activeSession,
   );
   const hasVideo = useAppSelector((state) => state.persistence.hasVideo);
+  const videoRanges = useAppSelector((state) => state.persistence.videoRanges);
   const transcripts = useAppSelector(
     (state) => state.transcription.transcripts,
   );
   const isRecording = useAppSelector((state) => state.mediaControl.isRecording);
 
   const [hasAudio, setHasAudio] = useState(false);
+  const [dbVideoPartCount, setDbVideoPartCount] = useState(0);
   const [exportingAudio, setExportingAudio] = useState(false);
   const [exportingVideo, setExportingVideo] = useState(false);
   const [includeSubtitles, setIncludeSubtitles] = useState(false);
+  const [stitchVideoParts, setStitchVideoParts] = useState(true);
 
   const activeSessionId = activeSession?.id;
 
   useEffect(() => {
     let active = true;
     if (!activeSessionId) {
-      Promise.resolve().then(() => setHasAudio(false));
+      Promise.resolve().then(() => {
+        setHasAudio(false);
+        setDbVideoPartCount(0);
+      });
       return;
     }
-    db.hasAudioChunks(activeSessionId)
-      .then((exists) => {
-        if (active) setHasAudio(exists);
+    Promise.all([
+      db.hasAudioChunks(activeSessionId),
+      db.getSessionVideoChunks(activeSessionId),
+    ])
+      .then(([exists, videoChunks]) => {
+        if (!active) return;
+        setHasAudio(exists);
+        setDbVideoPartCount(getVideoTimeRanges(videoChunks).length);
       })
       .catch(() => {
-        if (active) setHasAudio(false);
+        if (!active) return;
+        setHasAudio(false);
+        setDbVideoPartCount(0);
       });
     return () => {
       active = false;
@@ -69,6 +85,8 @@ export default function ExportPanel() {
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-|-$/g, "") || "session";
 
+  const videoPartCount = Math.max(dbVideoPartCount, videoRanges.length);
+  const effectiveHasVideo = hasVideo || videoPartCount > 0;
   const effectiveIncludeSubtitles =
     includeSubtitles && transcripts.length > 0;
 
@@ -101,6 +119,7 @@ export default function ExportPanel() {
         {
           withSubtitles: effectiveIncludeSubtitles,
           transcripts,
+          stitchParts: stitchVideoParts,
         },
       );
       if (!ok) {
@@ -152,50 +171,88 @@ export default function ExportPanel() {
                 <span>Video Recording (.webm)</span>
               </h3>
               <p className="text-xs text-neutral-400 mt-1">
-                {hasVideo
-                  ? "Export captured video as WebM, optionally with embedded subtitles (no burn-in)."
-                  : "No video recorded for this session yet."}
+                {effectiveHasVideo && videoPartCount > 1
+                  ? `${videoPartCount} video parts recorded. Export stitched into one WebM or as separate part files, optionally with embedded subtitles (no burn-in).`
+                  : effectiveHasVideo
+                    ? "Export captured video as WebM, optionally with embedded subtitles (no burn-in)."
+                    : "No video recorded for this session yet."}
               </p>
             </div>
           </div>
 
-          {/* Subtitle Mode Switch */}
-          <div
-            role="group"
-            aria-label="Video subtitle export mode"
-            className="w-full sm:w-fit bg-neutral-900 p-0.5 rounded-lg border border-white/10 flex select-none"
-          >
-            <button
-              type="button"
-              aria-pressed={!effectiveIncludeSubtitles}
-              onClick={() => setIncludeSubtitles(false)}
-              disabled={exportingVideo}
-              className={`flex-1 sm:flex-initial px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer disabled:opacity-50 ${
-                !effectiveIncludeSubtitles
-                  ? "bg-violet-600 text-white"
-                  : "text-neutral-400 hover:text-white"
-              }`}
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Parts Mode Switch */}
+            <div
+              role="group"
+              aria-label="Video parts export mode"
+              className="w-full sm:w-fit bg-neutral-900 p-0.5 rounded-lg border border-white/10 flex select-none"
             >
-              Without Subtitles
-            </button>
-            <button
-              type="button"
-              aria-pressed={effectiveIncludeSubtitles}
-              onClick={() => setIncludeSubtitles(true)}
-              disabled={exportingVideo || transcripts.length === 0}
-              title={
-                transcripts.length === 0
-                  ? "No transcripts available to embed"
-                  : "Embed transcript subtitles as a subtitle track in the exported WebM video"
-              }
-              className={`flex-1 sm:flex-initial px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                effectiveIncludeSubtitles
-                  ? "bg-violet-600 text-white"
-                  : "text-neutral-400 hover:text-white"
-              }`}
+              <button
+                type="button"
+                aria-pressed={stitchVideoParts}
+                onClick={() => setStitchVideoParts(true)}
+                disabled={exportingVideo}
+                className={`flex-1 sm:flex-initial px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer disabled:opacity-50 ${
+                  stitchVideoParts
+                    ? "bg-violet-600 text-white"
+                    : "text-neutral-400 hover:text-white"
+                }`}
+              >
+                Stitch as One
+              </button>
+              <button
+                type="button"
+                aria-pressed={!stitchVideoParts}
+                onClick={() => setStitchVideoParts(false)}
+                disabled={exportingVideo}
+                className={`flex-1 sm:flex-initial px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer disabled:opacity-50 ${
+                  !stitchVideoParts
+                    ? "bg-violet-600 text-white"
+                    : "text-neutral-400 hover:text-white"
+                }`}
+              >
+                Separate Parts
+              </button>
+            </div>
+
+            {/* Subtitle Mode Switch */}
+            <div
+              role="group"
+              aria-label="Video subtitle export mode"
+              className="w-full sm:w-fit bg-neutral-900 p-0.5 rounded-lg border border-white/10 flex select-none"
             >
-              With Subtitles
-            </button>
+              <button
+                type="button"
+                aria-pressed={!effectiveIncludeSubtitles}
+                onClick={() => setIncludeSubtitles(false)}
+                disabled={exportingVideo}
+                className={`flex-1 sm:flex-initial px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer disabled:opacity-50 ${
+                  !effectiveIncludeSubtitles
+                    ? "bg-violet-600 text-white"
+                    : "text-neutral-400 hover:text-white"
+                }`}
+              >
+                Without Subtitles
+              </button>
+              <button
+                type="button"
+                aria-pressed={effectiveIncludeSubtitles}
+                onClick={() => setIncludeSubtitles(true)}
+                disabled={exportingVideo || transcripts.length === 0}
+                title={
+                  transcripts.length === 0
+                    ? "No transcripts available to embed"
+                    : "Embed transcript subtitles as a subtitle track in the exported WebM video"
+                }
+                className={`flex-1 sm:flex-initial px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                  effectiveIncludeSubtitles
+                    ? "bg-violet-600 text-white"
+                    : "text-neutral-400 hover:text-white"
+                }`}
+              >
+                With Subtitles
+              </button>
+            </div>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">

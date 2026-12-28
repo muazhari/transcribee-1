@@ -736,11 +736,13 @@ test.describe("Video Capture Suite", () => {
     await expect(page.getByText("S1:")).toBeHidden();
     await page.getByRole("button", { name: "CC" }).click();
 
-    // Show / Hide video switch
+    // Show / Hide video switch (CC hides when video is hidden)
     await page.getByRole("button", { name: "Hide", exact: true }).click();
     await expect(videoEl).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "CC" })).toHaveCount(0);
     await page.getByRole("button", { name: "Show", exact: true }).click();
     await expect(videoEl).toBeVisible();
+    await expect(page.getByRole("button", { name: "CC" })).toBeVisible();
 
     // Speed change syncs to <video>
     await page.getByRole("button", { name: "1.5x" }).click();
@@ -996,5 +998,268 @@ test.describe("Video Capture Suite", () => {
       return out;
     });
     expect(remaining).toEqual({ videoChunks: 0, videoFrames: 0 });
+  });
+
+  test("exports multi-part video either stitched as one WebM (with/without subtitles) or as separate parts", async ({
+    page,
+  }) => {
+    await setupMockEnvironment(page, {
+      seedConfig: {
+        enableVideoCapture: true,
+        videoCaptureSource: "screen",
+        audioRouting: "mic-only",
+      },
+    });
+    await page.goto("/");
+
+    await page.getByRole("button", { name: "+ New Session" }).click();
+    await page.getByRole("button", { name: /🎙️ Start Recording/i }).click();
+    await expect(page.getByText("GOOD", { exact: true })).toBeVisible();
+    await expect(page.getByText("Live Video")).toBeVisible();
+    await page.waitForTimeout(400);
+
+    // Stop and restart video mid-recording to produce 2 real WebM parts
+    await page.getByRole("button", { name: /Stop Video/i }).click();
+    await expect(page.getByText("Live Video")).toBeHidden();
+    await page.waitForTimeout(200);
+    await page.getByRole("button", { name: /Start Video/i }).click();
+    await expect(page.getByText("Live Video")).toBeVisible();
+    await page.waitForTimeout(400);
+    await page.getByRole("button", { name: /⏹️ Stop Recording/i }).click();
+    await expect(
+      page.getByRole("button", { name: /🎙️ Start Recording/i }),
+    ).toBeVisible();
+
+    await page
+      .locator("div.hidden.lg\\:flex")
+      .getByRole("button", { name: /📥 Export/i })
+      .click();
+
+    await expect(page.getByText(/2 video parts recorded/i)).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Stitch as One", exact: true }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    // 1. Default: Stitch as One without subtitles -> single .webm file
+    const stitchedDownloadPromise = page.waitForEvent("download");
+    await page
+      .getByRole("button", { name: "Export Video (.webm)", exact: false })
+      .click();
+    const stitchedDownload = await stitchedDownloadPromise;
+    expect(stitchedDownload.suggestedFilename()).toMatch(/\.webm$/);
+    expect(stitchedDownload.suggestedFilename()).not.toContain("-part-");
+    const stitchedPath = await stitchedDownload.path();
+    const stitchedBuf = fs.readFileSync(stitchedPath!);
+    expect(stitchedBuf[0]).toBe(0x1a);
+    expect(stitchedBuf[1]).toBe(0x45);
+    expect(stitchedBuf[2]).toBe(0xdf);
+    expect(stitchedBuf[3]).toBe(0xa3);
+    expect(stitchedBuf.toString("latin1")).not.toContain("D_WEBVTT/SUBTITLES");
+
+    // 2. Stitch as One with subtitles -> single -subtitled.webm file containing D_WEBVTT/SUBTITLES
+    await page
+      .getByRole("button", { name: "With Subtitles", exact: true })
+      .click();
+    const stitchedSubPromise = page.waitForEvent("download");
+    await page
+      .getByRole("button", { name: /Export Video \+ Subtitles \(\.webm\)/i })
+      .click();
+    const stitchedSubDownload = await stitchedSubPromise;
+    expect(stitchedSubDownload.suggestedFilename()).toMatch(
+      /-subtitled\.webm$/,
+    );
+    expect(stitchedSubDownload.suggestedFilename()).not.toContain("-part-");
+    const stitchedSubPath = await stitchedSubDownload.path();
+    const stitchedSubBuf = fs.readFileSync(stitchedSubPath!);
+    const stitchedSubText = stitchedSubBuf.toString("latin1");
+    expect(stitchedSubText).toContain("D_WEBVTT/SUBTITLES");
+    expect(stitchedSubText).toContain("Speaker 1: Hello world");
+
+    // 3. Separate Parts -> triggers 2 downloads (-part-1 and -part-2)
+    await page
+      .getByRole("button", { name: "Without Subtitles", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "Separate Parts", exact: true })
+      .click();
+    const downloads: string[] = [];
+    const onDownload = (d: { suggestedFilename: () => string }) => {
+      downloads.push(d.suggestedFilename());
+    };
+    page.on("download", onDownload);
+    await page
+      .getByRole("button", { name: "Export Video (.webm)", exact: false })
+      .click();
+    await expect.poll(() => downloads.length, { timeout: 5000 }).toBe(2);
+    page.off("download", onDownload);
+    expect(downloads.some((name) => name.includes("-part-1.webm"))).toBe(true);
+    expect(downloads.some((name) => name.includes("-part-2.webm"))).toBe(true);
+  });
+
+  test("keeps the same video element mounted for PiP across video parts and gaps while syncing src and currentTime", async ({
+    page,
+  }) => {
+    await setupMockEnvironment(page, { seedConfig: true });
+    await page.goto("/");
+
+    await seedDatabase(page, {
+      sessions: [
+        {
+          id: "sess-pip-parts",
+          createdAt: "2026-01-01T10:00:00.000Z",
+          title: "PiP Multi Part Demo",
+        },
+      ],
+      audioChunks: [
+        {
+          sessionId: "sess-pip-parts",
+          startTimestamp: 0,
+          sampleLength: 160000, // 10s at 16kHz
+        },
+      ],
+      videoChunks: [
+        {
+          sessionId: "sess-pip-parts",
+          segmentId: "seg-p1",
+          startTimestamp: 0,
+          endTimestamp: 3000,
+          bytes: [0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01],
+        },
+        {
+          sessionId: "sess-pip-parts",
+          segmentId: "seg-p2",
+          startTimestamp: 6000,
+          endTimestamp: 9000,
+          bytes: [0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x02],
+        },
+      ],
+    });
+    await page.reload();
+
+    await page.getByText("PiP Multi Part Demo").click();
+    await page
+      .locator("div.hidden.lg\\:flex")
+      .getByRole("button", { name: /🔊 Playback/i })
+      .click();
+
+    const videoEl = page.locator("video");
+    await expect(videoEl).toHaveAttribute("src", /^blob:/);
+
+    const part1Src = await page.evaluate(() => {
+      const video = document.querySelector("video") as HTMLVideoElement;
+      (window as any).__pipVideoNode = video;
+      return video.getAttribute("src");
+    });
+
+    const seekAudio = async (sec: number) => {
+      await page.evaluate((t) => {
+        const audio = document.querySelector("audio") as HTMLAudioElement;
+        audio.currentTime = t;
+        audio.dispatchEvent(new Event("timeupdate"));
+      }, sec);
+    };
+
+    // Part 1 (1s)
+    await seekAudio(1);
+    await expect(page.getByText("Part 1/2")).toBeVisible();
+
+    // Gap (4.5s) -> video stays mounted (same DOM node) with gap overlay visible
+    await seekAudio(4.5);
+    await expect(page.getByText(/No video at/i)).toBeVisible();
+    const stillSameInGap = await page.evaluate(
+      () => document.querySelector("video") === (window as any).__pipVideoNode,
+    );
+    expect(stillSameInGap).toBe(true);
+
+    // Part 2 (7.5s) -> same DOM node, src switched to Part 2 blob URL
+    await seekAudio(7.5);
+    await expect(page.getByText("Part 2/2")).toBeVisible();
+    const part2State = await page.evaluate(() => {
+      const video = document.querySelector("video") as HTMLVideoElement;
+      return {
+        sameNode: video === (window as any).__pipVideoNode,
+        src: video.getAttribute("src"),
+      };
+    });
+    expect(part2State.sameNode).toBe(true);
+    expect(part2State.src).toMatch(/^blob:/);
+    expect(part2State.src).not.toBe(part1Src);
+
+    // Back to Part 1 (2s) -> same DOM node, src switched back to Part 1 blob URL
+    await seekAudio(2);
+    await expect(page.getByText("Part 1/2")).toBeVisible();
+    const backToPart1 = await page.evaluate(() => {
+      const video = document.querySelector("video") as HTMLVideoElement;
+      return {
+        sameNode: video === (window as any).__pipVideoNode,
+        src: video.getAttribute("src"),
+      };
+    });
+    expect(backToPart1.sameNode).toBe(true);
+    expect(backToPart1.src).toBe(part1Src);
+  });
+
+  test("auto-hides and reveals fullscreen playback controls on mouse movement even while paused", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 700 });
+    await setupMockEnvironment(page, { seedConfig: true });
+    await page.goto("/");
+
+    await seedDatabase(page, {
+      sessions: [
+        {
+          id: "sess-fs-paused",
+          createdAt: "2026-01-01T10:00:00.000Z",
+          title: "Fullscreen Paused Demo",
+        },
+      ],
+      audioChunks: [
+        {
+          sessionId: "sess-fs-paused",
+          startTimestamp: 0,
+          sampleLength: 160000,
+        },
+      ],
+      videoChunks: [
+        {
+          sessionId: "sess-fs-paused",
+          segmentId: "seg-fs-p",
+          startTimestamp: 0,
+          endTimestamp: 10000,
+        },
+      ],
+    });
+    await page.reload();
+
+    await page.getByText("Fullscreen Paused Demo").click();
+    await page
+      .locator("div.hidden.lg\\:flex")
+      .getByRole("button", { name: /🔊 Playback/i })
+      .click();
+
+    const videoEl = page.locator("video");
+    await expect(videoEl).toHaveAttribute("src", /^blob:/);
+
+    await page.locator('button[title="Fullscreen"]').click();
+    const fsControls = page.locator('[aria-label="Fullscreen playback controls"]');
+    await expect(fsControls).toBeVisible();
+
+    const videoBox = await videoEl.boundingBox();
+    expect(videoBox).not.toBeNull();
+    await page.mouse.move(
+      videoBox!.x + videoBox!.width / 2,
+      videoBox!.y + videoBox!.height / 3,
+    );
+
+    // Controls hide after inactivity even though playback is paused
+    await expect(fsControls).toHaveCount(0, { timeout: 5000 });
+
+    // Moving the mouse brings fullscreen controls back
+    await page.mouse.move(
+      videoBox!.x + videoBox!.width / 2 + 25,
+      videoBox!.y + videoBox!.height / 3 + 15,
+    );
+    await expect(fsControls).toBeVisible();
   });
 });

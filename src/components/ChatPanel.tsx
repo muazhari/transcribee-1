@@ -11,9 +11,11 @@ import {
 } from "../lib/services/gemini";
 import { db, Transcript, VideoFrame } from "../lib/services/db";
 import {
-  MAX_CHAT_VIDEO_FRAMES,
+  DEFAULT_VIDEO_CONTEXT_RATIO,
+  getMaxContextFrames,
   selectContextFrames,
   TOKENS_PER_VIDEO_FRAME,
+  VIDEO_CONTEXT_RATIOS,
 } from "../lib/services/videoCapture";
 import { formatMsToTime } from "../lib/utils/transcriptUtils";
 import {
@@ -27,10 +29,7 @@ import Input from "./atoms/Input";
 import ChatMessage from "./molecules/ChatMessage";
 import TokenMeter from "./atoms/TokenMeter";
 import WarningBanner from "./atoms/WarningBanner";
-import {
-  estimateSrtLength,
-  generateSrtContent,
-} from "@/lib/utils/exportUtils";
+import { estimateSrtLength, generateSrtContent } from "@/lib/utils/exportUtils";
 
 type ChatTurn = { role: "user" | "assistant"; content: string };
 
@@ -52,9 +51,7 @@ export function fitToTokenLimit(
 ) {
   const tokensFor = (t: number, c: number) => {
     const chatLen =
-      chatHistory
-        .slice(c)
-        .reduce((acc, msg) => acc + msg.content.length, 0) +
+      chatHistory.slice(c).reduce((acc, msg) => acc + msg.content.length, 0) +
       Math.max(0, chatHistory.length - c - 1);
     const totalChars =
       SYSTEM_PROMPT_PREFIX.length +
@@ -121,6 +118,9 @@ export default function ChatPanel({
   const [question, setQuestion] = useState("");
   const [streamedResponse, setStreamedResponse] = useState("");
   const [includeVideoContext, setIncludeVideoContext] = useState(true);
+  const [videoContextRatio, setVideoContextRatio] = useState<number>(
+    DEFAULT_VIDEO_CONTEXT_RATIO,
+  );
   const [pastedImages, setPastedImages] = useState<PastedImage[]>([]);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -143,16 +143,21 @@ export default function ChatPanel({
     [chatHistory],
   );
 
+  const maxContextFrames = useMemo(
+    () => getMaxContextFrames(videoFrames.length, videoContextRatio),
+    [videoFrames.length, videoContextRatio],
+  );
+
   const contextFrames = useMemo(() => {
     const base =
       includeVideoContext && videoFrames.length > 0
-        ? selectContextFrames(videoFrames, MAX_CHAT_VIDEO_FRAMES)
+        ? selectContextFrames(videoFrames, maxContextFrames)
         : [];
     if (pinnedFrame && !base.some((f) => f.id === pinnedFrame.id)) {
       return [...base, pinnedFrame].sort((a, b) => a.timestamp - b.timestamp);
     }
     return base;
-  }, [includeVideoContext, videoFrames, pinnedFrame]);
+  }, [includeVideoContext, videoFrames, maxContextFrames, pinnedFrame]);
 
   const imageTokens =
     (contextFrames.length + pastedImages.length) * TOKENS_PER_VIDEO_FRAME;
@@ -207,7 +212,11 @@ export default function ChatPanel({
         }
       }
     }
-    if (imageFiles.length === 0 && clipboard.files && clipboard.files.length > 0) {
+    if (
+      imageFiles.length === 0 &&
+      clipboard.files &&
+      clipboard.files.length > 0
+    ) {
       for (const file of Array.from(clipboard.files)) {
         if (file.type.startsWith("image/")) {
           imageFiles.push(file);
@@ -286,7 +295,8 @@ export default function ChatPanel({
         {
           apiKey: config.googleApiKey,
           model: config.aiModel,
-          thinkingLevel: config.aiThinkingLevel ?? DEFAULT_GEMINI_THINKING_LEVEL,
+          thinkingLevel:
+            config.aiThinkingLevel ?? DEFAULT_GEMINI_THINKING_LEVEL,
           context: contextText,
           chatHistory: fitted.chatHistory,
           question: displayText,
@@ -297,8 +307,7 @@ export default function ChatPanel({
                   dataUrl: f.dataUrl,
                 }))
               : undefined,
-          attachedImages:
-            imagesToSend.length > 0 ? imagesToSend : undefined,
+          attachedImages: imagesToSend.length > 0 ? imagesToSend : undefined,
           signal: controller.signal,
         },
         (chunk) => {
@@ -393,9 +402,8 @@ export default function ChatPanel({
   };
 
   const suggestionPrompts = [
-    "Summarize this transcript",
+    "Summarize",
     "What are the main action items?",
-    "Compare what each speaker said",
     ...(videoFrames.length > 0 ? ["Explain what was shown in the video"] : []),
   ];
 
@@ -445,15 +453,30 @@ export default function ChatPanel({
             <span>Video Context</span>
             <span className="text-[0.625rem] px-1.5 py-0.5 rounded-full bg-black/30 font-mono">
               {includeVideoContext
-                ? videoFrames.length > MAX_CHAT_VIDEO_FRAMES
-                  ? `${Math.min(videoFrames.length, MAX_CHAT_VIDEO_FRAMES)} / ${videoFrames.length} frames`
+                ? maxContextFrames < videoFrames.length
+                  ? `${maxContextFrames} / ${videoFrames.length} frames`
                   : `${videoFrames.length} ${videoFrames.length === 1 ? "frame" : "frames"}`
                 : "Off"}
             </span>
           </button>
-          <span className="text-[0.6875rem] text-neutral-500 truncate">
-            {includeVideoContext ? "Included in prompts" : "Excluded"}
-          </span>
+          {includeVideoContext ? (
+            <select
+              aria-label="Video context frame ratio"
+              value={videoContextRatio}
+              onChange={(e) => setVideoContextRatio(Number(e.target.value))}
+              className="bg-neutral-900 border border-white/10 rounded-md px-2 py-1 text-[0.6875rem] text-neutral-200 focus:outline-none focus:border-violet-500 cursor-pointer shrink-0"
+            >
+              {VIDEO_CONTEXT_RATIOS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="text-[0.6875rem] text-neutral-500 truncate">
+              Excluded
+            </span>
+          )}
         </div>
       )}
 

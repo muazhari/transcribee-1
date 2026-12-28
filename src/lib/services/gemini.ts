@@ -14,7 +14,7 @@ type ThinkingLevel = NonNullable<
 >["thinkingLevel"];
 
 export const SYSTEM_PROMPT_PREFIX =
-  "You are an AI Assistant answering queries based on the following real-time transcript:\n\n";
+  "You are an AI Assistant answering queries based on the following real-time text and media:\n\n";
 
 export const DEFAULT_GEMINI_MODEL = "gemini-helium";
 export const DEFAULT_GEMINI_THINKING_LEVEL = "low";
@@ -72,7 +72,9 @@ export async function askGeminiStream(
 
   // Build final user message (multimodal when video frames or attached images are present)
   let userMessage: HumanMessage;
-  const hasVideoFrames = Boolean(config.videoFrames && config.videoFrames.length > 0);
+  const hasVideoFrames = Boolean(
+    config.videoFrames && config.videoFrames.length > 0,
+  );
   const hasAttachedImages = Boolean(
     config.attachedImages && config.attachedImages.length > 0,
   );

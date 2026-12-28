@@ -10,6 +10,7 @@ const ID_EBML = 0x1a45dfa3;
 const ID_SEGMENT = 0x18538067;
 const ID_SEEK_HEAD = 0x114d9b74;
 const ID_INFO = 0x1549a966;
+const ID_DURATION = 0x4489;
 const ID_TIMESTAMP_SCALE = 0x2ad7b1;
 const ID_TRACKS = 0x1654ae6b;
 const ID_TRACK_ENTRY = 0xae;
@@ -108,6 +109,31 @@ function readElementHeader(
   };
 }
 
+function readVintValue(
+  data: Uint8Array,
+  offset: number,
+): { value: number; length: number } | null {
+  if (offset >= data.byteLength) return null;
+  const length = readVintLength(data[offset]);
+  if (length === 0 || length > 8 || offset + length > data.byteLength) {
+    return null;
+  }
+  const firstMask = 0xff >> length;
+  let value = data[offset] & firstMask;
+  for (let i = 1; i < length; i++) {
+    value = value * 256 + data[offset + i];
+  }
+  return { value, length };
+}
+
+function decodeAscii(bytes: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < bytes.byteLength; i++) {
+    out += String.fromCharCode(bytes[i]);
+  }
+  return out;
+}
+
 function readUint(data: Uint8Array, start: number, end: number): number {
   let value = 0;
   for (let i = start; i < end; i++) {
@@ -176,6 +202,12 @@ function makeUintElement(id: number, value: number): Uint8Array {
 
 function makeStringElement(id: number, value: string): Uint8Array {
   return makeElement(id, encoder.encode(value));
+}
+
+function makeFloat64Element(id: number, value: number): Uint8Array {
+  const payload = new Uint8Array(8);
+  new DataView(payload.buffer).setFloat64(0, value, false);
+  return makeElement(id, payload);
 }
 
 function findUnknownElementEnd(
@@ -473,6 +505,565 @@ export function buildSegmentSubtitleCues(
     cues.push({ startMs, endMs, text });
   }
   return cues.sort((a, b) => a.startMs - b.startMs);
+}
+
+export interface WebmSegmentInput {
+  bytes: Uint8Array<ArrayBuffer>;
+  startTimestamp: number;
+  endTimestamp: number;
+}
+
+export interface StitchedTimelineEntry {
+  sourceStartMs: number;
+  sourceEndMs: number;
+  stitchedStartMs: number;
+  stitchedEndMs: number;
+}
+
+export interface StitchedWebmResult {
+  bytes: Uint8Array<ArrayBuffer>;
+  timelineMap: StitchedTimelineEntry[];
+}
+
+interface ParsedTrackEntry {
+  trackNumber: number;
+  trackUid: number;
+  trackType: number;
+  codecId: string;
+  rawPayload: Uint8Array;
+}
+
+interface ParsedWebmFile {
+  ebmlHeaderBytes: Uint8Array;
+  infoPayload: Uint8Array | null;
+  timestampScaleNs: number;
+  tracksData: Uint8Array | null;
+  otherMetadata: Uint8Array[];
+  clusters: ParsedCluster[];
+  startTimestamp: number;
+  endTimestamp: number;
+}
+
+function parseTrackEntries(tracksData: Uint8Array): ParsedTrackEntry[] {
+  const entries: ParsedTrackEntry[] = [];
+  let pos = 0;
+  while (pos < tracksData.byteLength) {
+    const header = readElementHeader(tracksData, pos, tracksData.byteLength);
+    if (!header || header.size === null) break;
+    const entryEnd = Math.min(
+      tracksData.byteLength,
+      header.dataStart + header.size,
+    );
+    if (header.id === ID_TRACK_ENTRY) {
+      let trackNumber = 0;
+      let trackUid = 0;
+      let trackType = 0;
+      let codecId = "";
+      let innerPos = header.dataStart;
+      while (innerPos < entryEnd) {
+        const inner = readElementHeader(tracksData, innerPos, entryEnd);
+        if (!inner || inner.size === null) break;
+        const innerEnd = Math.min(entryEnd, inner.dataStart + inner.size);
+        if (inner.id === ID_TRACK_NUMBER) {
+          trackNumber = readUint(tracksData, inner.dataStart, innerEnd);
+        } else if (inner.id === ID_TRACK_UID) {
+          trackUid = readUint(tracksData, inner.dataStart, innerEnd);
+        } else if (inner.id === ID_TRACK_TYPE) {
+          trackType = readUint(tracksData, inner.dataStart, innerEnd);
+        } else if (inner.id === ID_CODEC_ID) {
+          codecId = decodeAscii(tracksData.subarray(inner.dataStart, innerEnd));
+        }
+        innerPos = innerEnd;
+      }
+      entries.push({
+        trackNumber,
+        trackUid,
+        trackType,
+        codecId,
+        rawPayload: tracksData.subarray(header.dataStart, entryEnd),
+      });
+    }
+    pos = entryEnd;
+  }
+  return entries;
+}
+
+function rewriteTrackEntry(
+  rawPayload: Uint8Array,
+  newTrackNumber: number,
+  newTrackUid: number,
+): Uint8Array {
+  const children: Uint8Array[] = [];
+  let hasNumber = false;
+  let hasUid = false;
+  let pos = 0;
+  while (pos < rawPayload.byteLength) {
+    const header = readElementHeader(rawPayload, pos, rawPayload.byteLength);
+    if (!header || header.size === null) break;
+    const elemEnd = Math.min(
+      rawPayload.byteLength,
+      header.dataStart + header.size,
+    );
+    if (header.id === ID_TRACK_NUMBER) {
+      children.push(makeUintElement(ID_TRACK_NUMBER, newTrackNumber));
+      hasNumber = true;
+    } else if (header.id === ID_TRACK_UID) {
+      children.push(makeUintElement(ID_TRACK_UID, newTrackUid));
+      hasUid = true;
+    } else {
+      children.push(rawPayload.subarray(pos, elemEnd));
+    }
+    pos = elemEnd;
+  }
+  if (!hasNumber) {
+    children.unshift(makeUintElement(ID_TRACK_NUMBER, newTrackNumber));
+  }
+  if (!hasUid) {
+    children.splice(
+      hasNumber ? 1 : 0,
+      0,
+      makeUintElement(ID_TRACK_UID, newTrackUid),
+    );
+  }
+  return makeElement(ID_TRACK_ENTRY, concatBytes(children));
+}
+
+function rewriteBlockData(
+  blockData: Uint8Array,
+  newTrackNumber: number,
+  scaleRatio: number,
+): { bytes: Uint8Array; relTicks: number } {
+  const parsedTrack = readVintValue(blockData, 0);
+  if (!parsedTrack || parsedTrack.length + 3 > blockData.byteLength) {
+    return { bytes: blockData, relTicks: 0 };
+  }
+  const rawRel =
+    (blockData[parsedTrack.length] << 8) | blockData[parsedTrack.length + 1];
+  const origRel = rawRel >= 0x8000 ? rawRel - 0x10000 : rawRel;
+  if (parsedTrack.value === newTrackNumber && scaleRatio === 1) {
+    return { bytes: blockData, relTicks: origRel };
+  }
+
+  const scaledRel = Math.max(
+    -32768,
+    Math.min(MAX_INT16, Math.round(origRel * scaleRatio)),
+  );
+  const relUnsigned = scaledRel < 0 ? scaledRel + 0x10000 : scaledRel;
+  const newTrackBytes = encodeVint(newTrackNumber);
+  const tail = blockData.subarray(parsedTrack.length + 2);
+  const out = new Uint8Array(newTrackBytes.byteLength + 2 + tail.byteLength);
+  out.set(newTrackBytes, 0);
+  out[newTrackBytes.byteLength] = (relUnsigned >> 8) & 0xff;
+  out[newTrackBytes.byteLength + 1] = relUnsigned & 0xff;
+  out.set(tail, newTrackBytes.byteLength + 2);
+  return { bytes: out, relTicks: scaledRel };
+}
+
+function rebuildInfoWithDuration(
+  infoPayload: Uint8Array | null,
+  durationTicks: number,
+): Uint8Array {
+  const children: Uint8Array[] = [];
+  if (infoPayload) {
+    let pos = 0;
+    while (pos < infoPayload.byteLength) {
+      const header = readElementHeader(
+        infoPayload,
+        pos,
+        infoPayload.byteLength,
+      );
+      if (!header || header.size === null) break;
+      const elemEnd = Math.min(
+        infoPayload.byteLength,
+        header.dataStart + header.size,
+      );
+      if (header.id !== ID_DURATION) {
+        children.push(infoPayload.subarray(pos, elemEnd));
+      }
+      pos = elemEnd;
+    }
+  } else {
+    children.push(
+      makeUintElement(ID_TIMESTAMP_SCALE, DEFAULT_TIMESTAMP_SCALE_NS),
+    );
+  }
+  if (durationTicks > 0) {
+    children.push(makeFloat64Element(ID_DURATION, durationTicks));
+  }
+  return makeElement(ID_INFO, concatBytes(children));
+}
+
+function parseWebmFile(input: WebmSegmentInput): ParsedWebmFile | null {
+  const data = input.bytes;
+  if (data.byteLength < 8) return null;
+
+  const ebmlHeader = readElementHeader(data, 0, data.byteLength);
+  if (!ebmlHeader || ebmlHeader.id !== ID_EBML || ebmlHeader.size === null) {
+    return null;
+  }
+  const ebmlEnd = ebmlHeader.dataStart + ebmlHeader.size;
+  if (ebmlEnd >= data.byteLength) return null;
+
+  const segHeader = readElementHeader(data, ebmlEnd, data.byteLength);
+  if (!segHeader || segHeader.id !== ID_SEGMENT) return null;
+
+  const segEnd =
+    segHeader.size === null
+      ? data.byteLength
+      : Math.min(data.byteLength, segHeader.dataStart + segHeader.size);
+
+  let timestampScaleNs = DEFAULT_TIMESTAMP_SCALE_NS;
+  let infoPayload: Uint8Array | null = null;
+  let tracksData: Uint8Array | null = null;
+  const otherMetadata: Uint8Array[] = [];
+  const clusters: ParsedCluster[] = [];
+
+  let pos = segHeader.dataStart;
+  while (pos < segEnd) {
+    const header = readElementHeader(data, pos, segEnd);
+    if (!header) break;
+
+    if (header.id === ID_CLUSTER) {
+      const clusterEnd =
+        header.size === null
+          ? findUnknownElementEnd(data, header.dataStart, segEnd, (next) =>
+              TOP_LEVEL_SEGMENT_IDS.has(next.id),
+            )
+          : Math.min(segEnd, header.dataStart + header.size);
+      const rawData = data.subarray(header.dataStart, clusterEnd);
+      clusters.push({
+        timestampTicks: readClusterTimestamp(rawData),
+        rawData,
+      });
+      pos = clusterEnd;
+      continue;
+    }
+
+    if (header.size === null) break;
+    const elemEnd = Math.min(segEnd, header.dataStart + header.size);
+
+    if (header.id === ID_SEEK_HEAD || header.id === ID_CUES) {
+      pos = elemEnd;
+      continue;
+    }
+
+    if (header.id === ID_INFO) {
+      infoPayload = data.subarray(header.dataStart, elemEnd);
+      timestampScaleNs = parseTimestampScale(infoPayload);
+    } else if (header.id === ID_TRACKS) {
+      tracksData = data.subarray(header.dataStart, elemEnd);
+    } else {
+      otherMetadata.push(data.subarray(pos, elemEnd));
+    }
+    pos = elemEnd;
+  }
+
+  if (!tracksData) return null;
+
+  return {
+    ebmlHeaderBytes: data.subarray(0, ebmlEnd),
+    infoPayload,
+    timestampScaleNs,
+    tracksData,
+    otherMetadata,
+    clusters,
+    startTimestamp: input.startTimestamp,
+    endTimestamp: input.endTimestamp,
+  };
+}
+
+export function stitchWebmSegments(
+  segments: WebmSegmentInput[],
+): StitchedWebmResult {
+  if (segments.length === 0) {
+    return { bytes: new Uint8Array(0), timelineMap: [] };
+  }
+  if (segments.length === 1) {
+    const seg = segments[0];
+    return {
+      bytes: seg.bytes,
+      timelineMap: [
+        {
+          sourceStartMs: seg.startTimestamp,
+          sourceEndMs: seg.endTimestamp,
+          stitchedStartMs: 0,
+          stitchedEndMs: Math.max(0, seg.endTimestamp - seg.startTimestamp),
+        },
+      ],
+    };
+  }
+
+  const parsed: ParsedWebmFile[] = [];
+  for (const seg of segments) {
+    const file = parseWebmFile(seg);
+    if (file) parsed.push(file);
+  }
+
+  if (parsed.length === 0) {
+    let cursorMs = 0;
+    const timelineMap: StitchedTimelineEntry[] = [];
+    for (const seg of segments) {
+      const dur = Math.max(0, seg.endTimestamp - seg.startTimestamp);
+      timelineMap.push({
+        sourceStartMs: seg.startTimestamp,
+        sourceEndMs: seg.endTimestamp,
+        stitchedStartMs: cursorMs,
+        stitchedEndMs: cursorMs + dur,
+      });
+      cursorMs += dur;
+    }
+    return {
+      bytes: concatBytes(segments.map((s) => s.bytes)),
+      timelineMap,
+    };
+  }
+
+  const baseFile = parsed[0];
+  const baseTimestampScaleNs = baseFile.timestampScaleNs;
+  const ticksPerMs = 1_000_000 / baseTimestampScaleNs;
+  const msPerTick = baseTimestampScaleNs / 1_000_000;
+  const framePadTicks = Math.max(1, Math.round(33 * ticksPerMs));
+
+  const mergedTrackByKey = new Map<string, number>();
+  const usedUids = new Set<number>();
+  const mergedTrackElements: Uint8Array[] = [];
+  const segmentTrackRemaps: Array<Map<number, number>> = [];
+  let nextTrackNumber = 1;
+
+  for (const file of parsed) {
+    const entries = parseTrackEntries(file.tracksData ?? new Uint8Array(0));
+    const remap = new Map<number, number>();
+    for (const entry of entries) {
+      const key = `${entry.trackType}:${entry.codecId}`;
+      const existingNumber = mergedTrackByKey.get(key);
+      if (existingNumber !== undefined) {
+        remap.set(entry.trackNumber, existingNumber);
+      } else {
+        const assignedNumber = nextTrackNumber++;
+        let assignedUid = entry.trackUid || 0x53544943 + assignedNumber;
+        while (usedUids.has(assignedUid)) {
+          assignedUid++;
+        }
+        usedUids.add(assignedUid);
+        mergedTrackByKey.set(key, assignedNumber);
+        remap.set(entry.trackNumber, assignedNumber);
+        mergedTrackElements.push(
+          rewriteTrackEntry(entry.rawPayload, assignedNumber, assignedUid),
+        );
+      }
+    }
+    segmentTrackRemaps.push(remap);
+  }
+
+  const stitchedClusters: Uint8Array[] = [];
+  const timelineMap: StitchedTimelineEntry[] = [];
+  let cursorTicks = 0;
+
+  for (let segIdx = 0; segIdx < parsed.length; segIdx++) {
+    const file = parsed[segIdx];
+    const remap = segmentTrackRemaps[segIdx];
+    const scaleRatio = file.timestampScaleNs / baseTimestampScaleNs;
+
+    let baseOffsetTicks = 0;
+    if (file.clusters.length > 0) {
+      baseOffsetTicks = file.clusters[0].timestampTicks;
+      for (let i = 1; i < file.clusters.length; i++) {
+        if (file.clusters[i].timestampTicks < baseOffsetTicks) {
+          baseOffsetTicks = file.clusters[i].timestampTicks;
+        }
+      }
+    }
+
+    let segMaxEndTicks = 0;
+
+    for (const cluster of file.clusters) {
+      const localClusterTicks = Math.max(
+        0,
+        Math.round((cluster.timestampTicks - baseOffsetTicks) * scaleRatio),
+      );
+      const newClusterTicks = cursorTicks + localClusterTicks;
+      if (localClusterTicks > segMaxEndTicks) {
+        segMaxEndTicks = localClusterTicks;
+      }
+
+      const outChildren: Uint8Array[] = [];
+      let hasClusterTs = false;
+      const data = cluster.rawData;
+      const end = data.byteLength;
+      let pos = 0;
+
+      while (pos < end) {
+        const header = readElementHeader(data, pos, end);
+        if (!header) break;
+        let elemEnd: number;
+        if (header.size === null) {
+          if (header.id === ID_BLOCK_GROUP) {
+            elemEnd = findUnknownElementEnd(
+              data,
+              header.dataStart,
+              end,
+              (inner) =>
+                TOP_LEVEL_SEGMENT_IDS.has(inner.id) ||
+                inner.id === ID_CLUSTER_TIMESTAMP ||
+                inner.id === ID_SIMPLE_BLOCK ||
+                inner.id === ID_BLOCK_GROUP,
+            );
+          } else {
+            break;
+          }
+        } else {
+          elemEnd = Math.min(end, header.dataStart + header.size);
+        }
+
+        if (header.id === ID_CLUSTER_TIMESTAMP) {
+          outChildren.push(
+            makeUintElement(ID_CLUSTER_TIMESTAMP, newClusterTicks),
+          );
+          hasClusterTs = true;
+        } else if (header.id === ID_SIMPLE_BLOCK) {
+          const blockPayload = data.subarray(header.dataStart, elemEnd);
+          const parsedTrack = readVintValue(blockPayload, 0);
+          const targetTrack =
+            parsedTrack && remap.has(parsedTrack.value)
+              ? remap.get(parsedTrack.value)!
+              : (parsedTrack?.value ?? 1);
+          const rewritten = rewriteBlockData(
+            blockPayload,
+            targetTrack,
+            scaleRatio,
+          );
+          outChildren.push(makeElement(ID_SIMPLE_BLOCK, rewritten.bytes));
+          const blockEnd = localClusterTicks + rewritten.relTicks;
+          if (blockEnd > segMaxEndTicks) segMaxEndTicks = blockEnd;
+        } else if (header.id === ID_BLOCK_GROUP) {
+          const groupChildren: Uint8Array[] = [];
+          let relTicks = 0;
+          let blockDurationTicks = 0;
+          let innerPos = header.dataStart;
+          while (innerPos < elemEnd) {
+            const inner = readElementHeader(data, innerPos, elemEnd);
+            if (!inner || inner.size === null) break;
+            const innerEnd = Math.min(elemEnd, inner.dataStart + inner.size);
+            if (inner.id === ID_BLOCK) {
+              const blockPayload = data.subarray(inner.dataStart, innerEnd);
+              const parsedTrack = readVintValue(blockPayload, 0);
+              const targetTrack =
+                parsedTrack && remap.has(parsedTrack.value)
+                  ? remap.get(parsedTrack.value)!
+                  : (parsedTrack?.value ?? 1);
+              const rewritten = rewriteBlockData(
+                blockPayload,
+                targetTrack,
+                scaleRatio,
+              );
+              relTicks = rewritten.relTicks;
+              groupChildren.push(makeElement(ID_BLOCK, rewritten.bytes));
+            } else if (inner.id === ID_BLOCK_DURATION) {
+              const origDur = readUint(data, inner.dataStart, innerEnd);
+              blockDurationTicks = Math.max(
+                0,
+                Math.round(origDur * scaleRatio),
+              );
+              groupChildren.push(
+                makeUintElement(ID_BLOCK_DURATION, blockDurationTicks),
+              );
+            } else {
+              groupChildren.push(data.subarray(innerPos, innerEnd));
+            }
+            innerPos = innerEnd;
+          }
+          outChildren.push(makeElement(ID_BLOCK_GROUP, concatBytes(groupChildren)));
+          const blockEnd = localClusterTicks + relTicks + blockDurationTicks;
+          if (blockEnd > segMaxEndTicks) segMaxEndTicks = blockEnd;
+        } else if (header.size === null) {
+          outChildren.push(
+            makeElement(header.id, data.subarray(header.dataStart, elemEnd)),
+          );
+        } else {
+          outChildren.push(data.subarray(pos, elemEnd));
+        }
+
+        pos = elemEnd;
+      }
+
+      if (!hasClusterTs) {
+        outChildren.unshift(
+          makeUintElement(ID_CLUSTER_TIMESTAMP, newClusterTicks),
+        );
+      }
+
+      stitchedClusters.push(makeElement(ID_CLUSTER, concatBytes(outChildren)));
+    }
+
+    const segDurTicks =
+      file.clusters.length > 0
+        ? segMaxEndTicks + framePadTicks
+        : Math.max(
+            0,
+            Math.round((file.endTimestamp - file.startTimestamp) * ticksPerMs),
+          );
+
+    const stitchedStartMs = Math.round(cursorTicks * msPerTick);
+    const stitchedEndMs = Math.round((cursorTicks + segDurTicks) * msPerTick);
+    timelineMap.push({
+      sourceStartMs: file.startTimestamp,
+      sourceEndMs: file.endTimestamp,
+      stitchedStartMs,
+      stitchedEndMs,
+    });
+    cursorTicks += segDurTicks;
+  }
+
+  const updatedInfo = rebuildInfoWithDuration(
+    baseFile.infoPayload,
+    cursorTicks,
+  );
+  const mergedTracksElement = makeElement(
+    ID_TRACKS,
+    concatBytes(mergedTrackElements),
+  );
+
+  const segmentPayload = concatBytes([
+    updatedInfo,
+    mergedTracksElement,
+    ...baseFile.otherMetadata,
+    ...stitchedClusters,
+  ]);
+
+  return {
+    bytes: concatBytes([
+      baseFile.ebmlHeaderBytes,
+      makeElement(ID_SEGMENT, segmentPayload),
+    ]),
+    timelineMap,
+  };
+}
+
+export function buildStitchedSubtitleCues(
+  transcripts: Transcript[],
+  timelineMap: StitchedTimelineEntry[],
+): SubtitleCue[] {
+  const combined: SubtitleCue[] = [];
+  for (let i = 0; i < timelineMap.length; i++) {
+    const entry = timelineMap[i];
+    const nextStart =
+      i < timelineMap.length - 1
+        ? timelineMap[i + 1].stitchedStartMs
+        : Infinity;
+    const segCues = buildSegmentSubtitleCues(
+      transcripts,
+      entry.sourceStartMs,
+      entry.sourceEndMs,
+    );
+    for (const cue of segCues) {
+      const startMs = cue.startMs + entry.stitchedStartMs;
+      if (startMs >= nextStart) continue;
+      const rawEndMs = cue.endMs + entry.stitchedStartMs;
+      const endMs = Math.max(startMs + 1, Math.min(rawEndMs, nextStart));
+      combined.push({ startMs, endMs, text: cue.text });
+    }
+  }
+  return combined.sort((a, b) => a.startMs - b.startMs);
 }
 
 export function embedSubtitlesInWebm(
