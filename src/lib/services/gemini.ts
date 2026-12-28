@@ -51,9 +51,8 @@ export interface GeminiQueryConfig {
 export async function askGeminiStream(
   config: GeminiQueryConfig,
   onChunk: (chunk: string) => void,
-  signal?: AbortSignal,
 ): Promise<string> {
-  const activeSignal = signal || config.signal;
+  const activeSignal = config.signal;
   const modelName = config.model;
   const thinkingLevel = config.thinkingLevel?.trim().toUpperCase();
 

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useAppSelector } from "../lib/store/storeHooks";
 import { AudioCaptureManager } from "../lib/services/audioCapture";
 import { VideoCaptureManager } from "../lib/services/videoCapture";
@@ -27,8 +27,6 @@ export default function ExportPanel() {
   const [exportingAudio, setExportingAudio] = useState(false);
   const [exportingVideo, setExportingVideo] = useState(false);
   const [includeSubtitles, setIncludeSubtitles] = useState(false);
-  const [videoProgress, setVideoProgress] = useState(0);
-  const abortRef = useRef<AbortController | null>(null);
 
   const activeSessionId = activeSession?.id;
 
@@ -49,13 +47,6 @@ export default function ExportPanel() {
       active = false;
     };
   }, [activeSessionId, isRecording]);
-
-  useEffect(() => {
-    return () => {
-      abortRef.current?.abort();
-      abortRef.current = null;
-    };
-  }, [activeSessionId]);
 
   if (!activeSession) {
     return (
@@ -102,10 +93,7 @@ export default function ExportPanel() {
   };
 
   const handleExportVideo = async () => {
-    const controller = new AbortController();
-    abortRef.current = controller;
     setExportingVideo(true);
-    setVideoProgress(0);
     try {
       const ok = await VideoCaptureManager.exportSessionVideos(
         activeSession.id,
@@ -113,32 +101,17 @@ export default function ExportPanel() {
         {
           withSubtitles: effectiveIncludeSubtitles,
           transcripts,
-          onProgress: (pct) => setVideoProgress(pct),
-          signal: controller.signal,
         },
       );
       if (!ok) {
         alert("No video recorded for this session yet.");
       }
     } catch (e) {
-      const isAbort =
-        controller.signal.aborted ||
-        (e instanceof Error && e.name === "AbortError");
-      if (!isAbort) {
-        console.error("Failed to export video:", e);
-        alert("Failed to export video.");
-      }
+      console.error("Failed to export video:", e);
+      alert("Failed to export video.");
     } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null;
-      }
       setExportingVideo(false);
-      setVideoProgress(0);
     }
-  };
-
-  const handleCancelVideoExport = () => {
-    abortRef.current?.abort();
   };
 
   const handleExportSrt = () =>
@@ -180,7 +153,7 @@ export default function ExportPanel() {
               </h3>
               <p className="text-xs text-neutral-400 mt-1">
                 {hasVideo
-                  ? "Export captured video as WebM, optionally with subtitles burned in."
+                  ? "Export captured video as WebM, optionally with embedded subtitles (no burn-in)."
                   : "No video recorded for this session yet."}
               </p>
             </div>
@@ -212,8 +185,8 @@ export default function ExportPanel() {
               disabled={exportingVideo || transcripts.length === 0}
               title={
                 transcripts.length === 0
-                  ? "No transcripts available to burn into video"
-                  : "Burn transcript subtitles directly onto the exported video"
+                  ? "No transcripts available to embed"
+                  : "Embed transcript subtitles as a subtitle track in the exported WebM video"
               }
               className={`flex-1 sm:flex-initial px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                 effectiveIncludeSubtitles
@@ -224,21 +197,6 @@ export default function ExportPanel() {
               With Subtitles
             </button>
           </div>
-
-          {exportingVideo && effectiveIncludeSubtitles && (
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between text-xs text-neutral-400">
-                <span>Rendering subtitles...</span>
-                <span className="font-mono">{videoProgress}%</span>
-              </div>
-              <div className="w-full h-1.5 bg-neutral-800 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-gradient-to-r from-violet-500 to-indigo-500 transition-all duration-200"
-                  style={{ width: `${videoProgress}%` }}
-                />
-              </div>
-            </div>
-          )}
 
           <div className="flex items-center gap-2 flex-wrap">
             <Button
@@ -258,17 +216,6 @@ export default function ExportPanel() {
                     : "Export Video (.webm)"}
               </span>
             </Button>
-            {exportingVideo && (
-              <Button
-                type="button"
-                variant="danger"
-                size="sm"
-                className="!rounded-xl"
-                onClick={handleCancelVideoExport}
-              >
-                Cancel
-              </Button>
-            )}
           </div>
         </section>
 

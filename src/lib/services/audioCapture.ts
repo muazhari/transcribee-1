@@ -38,6 +38,12 @@ const getAudioContextClass = () =>
   (window as unknown as { webkitAudioContext: typeof AudioContext })
     .webkitAudioContext;
 
+const SCREEN_VIDEO_CONSTRAINTS: MediaTrackConstraints = {
+  frameRate: { ideal: 15, max: 30 },
+  width: { ideal: 1280 },
+  height: { ideal: 720 },
+};
+
 export class AudioCaptureManager {
   private audioContext: AudioContext | null = null;
   private micStream: MediaStream | null = null;
@@ -62,7 +68,8 @@ export class AudioCaptureManager {
   }
 
   getDisplayStream(): MediaStream | null {
-    return this.speakerStream;
+    const track = this.speakerStream?.getVideoTracks()[0];
+    return track && track.readyState === "live" ? this.speakerStream : null;
   }
 
   getMixedAudioTrack(): MediaStreamTrack | null {
@@ -90,7 +97,6 @@ export class AudioCaptureManager {
     onAudioData: (data: Int16Array) => void,
     offsetTimestamp: number = 0,
     onTrackEnded?: () => void,
-    captureVideo: boolean = false,
   ): Promise<void> {
     if (typeof window === "undefined") return;
 
@@ -164,13 +170,7 @@ export class AudioCaptureManager {
       if (getSpeaker) {
         this.speakerStream = await navigator.mediaDevices.getDisplayMedia({
           audio: true,
-          video: captureVideo
-            ? {
-                frameRate: { ideal: 15, max: 30 },
-                width: { ideal: 1280 },
-                height: { ideal: 720 },
-              }
-            : { width: 1, height: 1 },
+          video: SCREEN_VIDEO_CONSTRAINTS,
         });
         if (this.speakerStream.getAudioTracks().length === 0) {
           throw new Error(

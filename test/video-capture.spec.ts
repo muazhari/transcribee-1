@@ -209,8 +209,9 @@ test.describe("Video Capture Suite", () => {
     expect(buf[1]).toBe(0x45);
     expect(buf[2]).toBe(0xdf);
     expect(buf[3]).toBe(0xa3);
+    expect(buf.toString("latin1")).not.toContain("D_WEBVTT/SUBTITLES");
 
-    // Export with burned-in subtitles
+    // Export with embedded subtitles (no burn-in)
     await page.getByRole("button", { name: "With Subtitles", exact: true }).click();
     const subDownloadPromise = page.waitForEvent("download");
     await page
@@ -225,6 +226,10 @@ test.describe("Video Capture Suite", () => {
     expect(subBuf[1]).toBe(0x45);
     expect(subBuf[2]).toBe(0xdf);
     expect(subBuf[3]).toBe(0xa3);
+    const subText = subBuf.toString("latin1");
+    expect(subText).toContain("D_WEBVTT/SUBTITLES");
+    expect(subText).toContain("Speaker 1: Hello world");
+    expect(subText).toContain("(Hola mundo)");
   });
 
   test("shares a single getDisplayMedia call when speaker-only audio and screen video are both enabled", async ({
@@ -249,6 +254,318 @@ test.describe("Video Capture Suite", () => {
     expect(displayCalls).toBe(1);
 
     await page.getByRole("button", { name: /⏹️ Stop Recording/i }).click();
+  });
+
+  test("enables screen video mid-recording by reusing audioCapture display stream without green screen", async ({
+    page,
+  }) => {
+    await setupMockEnvironment(page, {
+      seedConfig: {
+        enableVideoCapture: false,
+        videoCaptureSource: "screen",
+        audioRouting: "speaker-only",
+      },
+    });
+    await page.goto("/");
+
+    await page.getByRole("button", { name: "+ New Session" }).click();
+    await expect(
+      page.getByRole("button", { name: /Video: Off/i }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: /🎙️ Start Recording/i }).click();
+    await expect(page.getByText("GOOD", { exact: true })).toBeVisible();
+    await expect(page.getByText("Live Video")).toBeHidden();
+    expect(
+      await page.evaluate(() => (window as any).__displayMediaCalls),
+    ).toBe(1);
+
+    // Turn video ON mid-recording -> must reuse existing display stream
+    await page.getByRole("button", { name: /Start Video/i }).click();
+    await expect(page.getByText("Live Video")).toBeVisible();
+    expect(
+      await page.evaluate(() => (window as any).__displayMediaCalls),
+    ).toBe(1);
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const video = document.querySelector(
+            "video",
+          ) as HTMLVideoElement | null;
+          return {
+            hasSrc: Boolean(video?.srcObject),
+            width: video?.videoWidth ?? 0,
+          };
+        }),
+      )
+      .toEqual({ hasSrc: true, width: 320 });
+    await expect(
+      page.getByRole("button", { name: /Video Moments \(1\)/i }),
+    ).toBeVisible({ timeout: 5000 });
+
+    // Turn video OFF -> keep audio recording running
+    await page.getByRole("button", { name: /Stop Video/i }).click();
+    await expect(page.getByText("Live Video")).toBeHidden();
+    await expect(
+      page.getByRole("button", { name: /⏹️ Stop Recording/i }),
+    ).toBeVisible();
+
+    // Turn video ON again -> still single getDisplayMedia call and healthy live preview
+    await page.getByRole("button", { name: /Start Video/i }).click();
+    await expect(page.getByText("Live Video")).toBeVisible();
+    expect(
+      await page.evaluate(() => (window as any).__displayMediaCalls),
+    ).toBe(1);
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const video = document.querySelector(
+            "video",
+          ) as HTMLVideoElement | null;
+          return video?.videoWidth ?? 0;
+        }),
+      )
+      .toBeGreaterThanOrEqual(160);
+
+    await page.getByRole("button", { name: /⏹️ Stop Recording/i }).click();
+  });
+
+  test("switches camera -> screen -> camera mid-recording while reusing single display stream and renders full-width centered preview", async ({
+    page,
+  }) => {
+    await setupMockEnvironment(page, {
+      seedConfig: {
+        enableVideoCapture: true,
+        videoCaptureSource: "camera",
+        audioRouting: "speaker-only",
+      },
+    });
+    await page.goto("/");
+
+    await page.getByRole("button", { name: "+ New Session" }).click();
+    await page.getByRole("button", { name: /🎙️ Start Recording/i }).click();
+    await expect(page.getByText("Live Video")).toBeVisible();
+    await expect(page.getByText("Camera", { exact: true })).toBeVisible();
+
+    // Shared display stream (real video track) + camera stream
+    let calls = await page.evaluate(() => ({
+      camera: (window as any).__cameraMediaCalls,
+      display: (window as any).__displayMediaCalls,
+    }));
+    expect(calls).toEqual({ camera: 1, display: 1 });
+
+    // Live video preview container spans full container width and is centered
+    const previewMetrics = await page.evaluate(() => {
+      const video = document.querySelector("video") as HTMLVideoElement | null;
+      const box = video?.parentElement;
+      const bar = box?.parentElement;
+      if (!box || !bar) return null;
+      const boxRect = box.getBoundingClientRect();
+      const barStyle = window.getComputedStyle(bar);
+      const barRect = bar.getBoundingClientRect();
+      const innerWidth =
+        barRect.width -
+        parseFloat(barStyle.paddingLeft) -
+        parseFloat(barStyle.paddingRight);
+      const barCenter = barRect.left + barRect.width / 2;
+      const boxCenter = boxRect.left + boxRect.width / 2;
+      return {
+        ratio: boxRect.width / innerWidth,
+        centerDelta: Math.abs(barCenter - boxCenter),
+        maxWidth: window.getComputedStyle(box).maxWidth,
+      };
+    });
+    expect(previewMetrics).not.toBeNull();
+    expect(previewMetrics!.maxWidth).toBe("none");
+    expect(previewMetrics!.ratio).toBeGreaterThan(0.95);
+    expect(previewMetrics!.centerDelta).toBeLessThan(2);
+
+    // Switch camera -> screen mid-recording: must reuse audioCapture's single display stream
+    await page.locator('button[title="Open Settings"]').click();
+    await page
+      .locator('select[name="videoCaptureSource"]')
+      .selectOption("screen");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+
+    await expect(page.getByText("Screen", { exact: true })).toBeVisible();
+    expect(
+      await page.evaluate(() => (window as any).__displayMediaCalls),
+    ).toBe(1);
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const video = document.querySelector(
+            "video",
+          ) as HTMLVideoElement | null;
+          return video?.videoWidth ?? 0;
+        }),
+      )
+      .toBeGreaterThanOrEqual(160);
+
+    // Switch screen -> camera mid-recording: preview attaches fresh live stream
+    await page.locator('button[title="Open Settings"]').click();
+    await page
+      .locator('select[name="videoCaptureSource"]')
+      .selectOption("camera");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+
+    await expect(page.getByText("Camera", { exact: true })).toBeVisible();
+    await expect
+      .poll(() => page.evaluate(() => (window as any).__cameraMediaCalls))
+      .toBe(2);
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const video = document.querySelector(
+            "video",
+          ) as HTMLVideoElement | null;
+          return {
+            hasSrc: Boolean(video?.srcObject),
+            width: video?.videoWidth ?? 0,
+          };
+        }),
+      )
+      .toEqual({ hasSrc: true, width: 320 });
+
+    calls = await page.evaluate(() => ({
+      camera: (window as any).__cameraMediaCalls,
+      display: (window as any).__displayMediaCalls,
+    }));
+    expect(calls).toEqual({ camera: 2, display: 1 });
+
+    await page.getByRole("button", { name: /⏹️ Stop Recording/i }).click();
+  });
+
+  test("centers playback controls, avoids auto-scroll while video is in view, and layers fullscreen controls cleanly", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 700 });
+    await setupMockEnvironment(page, { seedConfig: true });
+    await page.goto("/");
+
+    const transcripts = Array.from({ length: 14 }, (_, i) => ({
+      id: `pf-${i + 1}`,
+      sessionId: "sess-fs-play",
+      speakerId: String((i % 2) + 1),
+      text: `Fullscreen playback line ${i + 1}`,
+      isFinal: true,
+      startTimestamp: i * 1000,
+      endTimestamp: (i + 1) * 1000,
+      duration: 1000,
+      language: "en",
+    }));
+
+    await seedDatabase(page, {
+      sessions: [
+        {
+          id: "sess-fs-play",
+          createdAt: "2026-01-01T10:00:00.000Z",
+          title: "Fullscreen Playback Demo",
+        },
+      ],
+      transcripts,
+      audioChunks: [
+        {
+          sessionId: "sess-fs-play",
+          startTimestamp: 0,
+          sampleLength: 224000, // 14s
+        },
+      ],
+      videoChunks: [
+        {
+          sessionId: "sess-fs-play",
+          segmentId: "seg-fs",
+          startTimestamp: 0,
+          endTimestamp: 14000,
+        },
+      ],
+    });
+    await page.reload();
+
+    await page.getByText("Fullscreen Playback Demo").click();
+    await page
+      .locator("div.hidden.lg\\:flex")
+      .getByRole("button", { name: /🔊 Playback/i })
+      .click();
+
+    const videoEl = page.locator("video");
+    await expect(videoEl).toHaveAttribute("src", /^blob:/);
+
+    // Controls row is horizontally centered inside the controls card
+    const controlsCenterDelta = await page.evaluate(() => {
+      const timeline = document.querySelector(
+        'input[aria-label="Playback timeline"]',
+      );
+      const card = timeline?.parentElement?.parentElement;
+      const row = card?.children[1] as HTMLElement | undefined;
+      if (!card || !row) return 999;
+      return Math.abs(
+        card.getBoundingClientRect().left +
+          card.getBoundingClientRect().width / 2 -
+          (row.getBoundingClientRect().left +
+            row.getBoundingClientRect().width / 2),
+      );
+    });
+    expect(controlsCenterDelta).toBeLessThan(2);
+
+    // Start playback and seek to a lower transcript while keeping scrollTop at 0 (video in view)
+    await page.evaluate(() => {
+      const audio = document.querySelector("audio") as HTMLAudioElement | null;
+      if (!audio) return;
+      audio.currentTime = 12;
+      audio.dispatchEvent(new Event("timeupdate"));
+      audio.dispatchEvent(new Event("play"));
+    });
+    await page.waitForTimeout(300);
+
+    const scrollTopAfterPlayback = await page.evaluate(() => {
+      const audio = document.querySelector("audio");
+      const panel = audio?.parentElement;
+      return panel ? panel.scrollTop : -1;
+    });
+    expect(scrollTopAfterPlayback).toBe(0);
+
+    // Enter fullscreen on video container
+    await page.locator('button[title="Fullscreen"]').click();
+    const fsControls = page.locator('[aria-label="Fullscreen playback controls"]');
+    await expect(fsControls).toBeVisible();
+
+    // Verify z-index layering above <video>
+    const zIndexes = await page.evaluate(() => {
+      const v = document.querySelector("video")!;
+      const c = document.querySelector(
+        '[aria-label="Fullscreen playback controls"]',
+      )!;
+      return {
+        videoZ: Number(window.getComputedStyle(v).zIndex || 0),
+        controlsZ: Number(window.getComputedStyle(c).zIndex || 0),
+      };
+    });
+    expect(zIndexes.controlsZ).toBeGreaterThan(zIndexes.videoZ);
+
+    // Hovering fullscreen controls keeps them visible past the 3s auto-hide timeout
+    await fsControls.hover();
+    await page.waitForTimeout(3200);
+    await expect(fsControls).toBeVisible();
+
+    // Moving pointer off controls onto the video allows auto-hide to unmount them
+    const videoBox = await videoEl.boundingBox();
+    expect(videoBox).not.toBeNull();
+    await page.mouse.move(
+      videoBox!.x + videoBox!.width / 2,
+      videoBox!.y + videoBox!.height / 3,
+    );
+    await expect(fsControls).toHaveCount(0, { timeout: 5000 });
+
+    // Moving pointer again brings fullscreen controls back
+    await page.mouse.move(
+      videoBox!.x + videoBox!.width / 2 + 20,
+      videoBox!.y + videoBox!.height / 3 + 10,
+    );
+    await expect(fsControls).toBeVisible();
+
+    // Exit fullscreen cleanly
+    await fsControls.getByRole("button", { name: /Exit/i }).click();
+    await expect(fsControls).toHaveCount(0);
   });
 
   test("only attaches video frame thumbnails to transcript blocks inside a video range", async ({
@@ -445,7 +762,7 @@ test.describe("Video Capture Suite", () => {
     await expect(videoEl).toHaveAttribute("src", /^blob:/);
   });
 
-  test("moves Video Context into Token Load header, supports clipboard image paste, and sends multimodal inlineData", async ({
+  test("renders Video Context in its own section separate from Token Load, supports clipboard image paste, and sends multimodal inlineData", async ({
     page,
   }) => {
     await setupMockEnvironment(page, { seedConfig: true });
@@ -488,9 +805,15 @@ test.describe("Video Capture Suite", () => {
 
     await page.getByText("Multimodal Chat Session").click();
 
-    // Video Context toggle is in the same header container as Token Load
+    // Video Context toggle is NOT inside Token Load header, it lives in its own section
     const tokenHeader = page.locator("div.border-b", { hasText: "Token Load" }).first();
-    const ctxToggle = tokenHeader.getByRole("button", { name: /Video Context/i });
+    await expect(
+      tokenHeader.getByRole("button", { name: /Video Context/i }),
+    ).toHaveCount(0);
+    const videoContextSection = page.locator('[aria-label="Video context"]');
+    const ctxToggle = videoContextSection.getByRole("button", {
+      name: /Video Context/i,
+    });
     await expect(ctxToggle).toBeVisible();
     await expect(ctxToggle).toContainText("1 frame");
     await expect(ctxToggle).toHaveAttribute("aria-pressed", "true");

@@ -6,6 +6,7 @@ export interface MediaControlState {
   isReconnecting: boolean;
   keepAliveActive: boolean;
   isCapturingVideo: boolean;
+  videoStreamVersion: number;
   streamError: string | null;
 }
 
@@ -15,6 +16,7 @@ const initialState: MediaControlState = {
   isReconnecting: false,
   keepAliveActive: false,
   isCapturingVideo: false,
+  videoStreamVersion: 0,
   streamError: null,
 };
 
@@ -59,6 +61,9 @@ export const mediaControlSlice = createSlice({
     },
     setIsCapturingVideo: (state, action: PayloadAction<boolean>) => {
       state.isCapturingVideo = action.payload;
+      if (action.payload) {
+        state.videoStreamVersion += 1;
+      }
     },
   },
 });

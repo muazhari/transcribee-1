@@ -1,5 +1,9 @@
 import { db, Transcript, VideoChunk, VideoFrame } from "./db";
 import { triggerBlobDownload } from "../utils/exportUtils";
+import {
+  buildSegmentSubtitleCues,
+  embedSubtitlesInWebm,
+} from "../utils/webmSubtitles";
 
 export const TOKENS_PER_VIDEO_FRAME = 258;
 export const MAX_CHAT_VIDEO_FRAMES = 16;
@@ -167,14 +171,11 @@ export interface FindNearestFrameOptions {
 export function findNearestFrame(
   frames: VideoFrame[],
   timestampMs: number,
-  options?: number | FindNearestFrameOptions,
+  options?: FindNearestFrameOptions,
 ): VideoFrame | undefined {
   if (frames.length === 0) return undefined;
 
-  const opts: FindNearestFrameOptions =
-    typeof options === "number"
-      ? { maxLookaheadMs: options }
-      : (options ?? {});
+  const opts: FindNearestFrameOptions = options ?? {};
   const maxLookaheadMs = opts.maxLookaheadMs ?? 1500;
   const endMs = opts.endTimestampMs ?? timestampMs;
 
@@ -226,86 +227,6 @@ export function findNearestFrame(
 export interface ExportVideoOptions {
   withSubtitles?: boolean;
   transcripts?: Transcript[];
-  onProgress?: (percent: number) => void;
-  signal?: AbortSignal;
-}
-
-function wrapTextLines(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  maxWidth: number,
-): string[] {
-  const words = text.split(/\s+/).filter(Boolean);
-  if (words.length === 0) return [];
-  const lines: string[] = [];
-  let current = words[0];
-  for (let i = 1; i < words.length; i++) {
-    const candidate = `${current} ${words[i]}`;
-    if (ctx.measureText(candidate).width <= maxWidth) {
-      current = candidate;
-    } else {
-      lines.push(current);
-      current = words[i];
-    }
-  }
-  lines.push(current);
-  return lines;
-}
-
-function drawSubtitleOverlay(
-  ctx: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-  transcript: Transcript,
-) {
-  const fontSize = Math.max(12, Math.round(height * 0.036));
-  const lineHeight = Math.round(fontSize * 1.35);
-  const paddingX = Math.round(fontSize * 0.9);
-  const paddingY = Math.round(fontSize * 0.45);
-  const maxTextWidth = Math.max(80, width * 0.84 - paddingX * 2);
-
-  ctx.save();
-  ctx.font = `600 ${fontSize}px system-ui, -apple-system, sans-serif`;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "top";
-
-  const mainText = `Speaker ${transcript.speakerId}: ${transcript.text}`;
-  const lines = wrapTextLines(ctx, mainText, maxTextWidth);
-  if (transcript.translation) {
-    lines.push(
-      ...wrapTextLines(ctx, `(${transcript.translation})`, maxTextWidth),
-    );
-  }
-  if (lines.length === 0) {
-    ctx.restore();
-    return;
-  }
-
-  let widest = 0;
-  for (const line of lines) {
-    widest = Math.max(widest, ctx.measureText(line).width);
-  }
-
-  const boxWidth = Math.min(width * 0.92, widest + paddingX * 2);
-  const boxHeight = lines.length * lineHeight + paddingY * 2;
-  const boxX = (width - boxWidth) / 2;
-  const boxY = height - boxHeight - Math.max(12, Math.round(height * 0.04));
-  const radius = Math.min(10, boxHeight / 3);
-
-  ctx.fillStyle = "rgba(0, 0, 0, 0.78)";
-  ctx.beginPath();
-  if (typeof ctx.roundRect === "function") {
-    ctx.roundRect(boxX, boxY, boxWidth, boxHeight, radius);
-  } else {
-    ctx.rect(boxX, boxY, boxWidth, boxHeight);
-  }
-  ctx.fill();
-
-  ctx.fillStyle = "#ffffff";
-  lines.forEach((line, idx) => {
-    ctx.fillText(line, width / 2, boxY + paddingY + idx * lineHeight);
-  });
-  ctx.restore();
 }
 
 function selectPreferredMimeType(): string {
@@ -313,236 +234,6 @@ function selectPreferredMimeType(): string {
     typeof MediaRecorder.isTypeSupported === "function"
     ? (MIME_CANDIDATES.find((m) => MediaRecorder.isTypeSupported(m)) ?? "")
     : "";
-}
-
-// shortcut: real-time canvas burn-in; upgrade to WebCodecs/WASM muxing if faster-than-realtime subtitle export is needed
-async function renderSubtitledVideoBlob(
-  segment: CompiledVideoSegment,
-  transcripts: Transcript[],
-  onSegmentProgress?: (ratio: number) => void,
-  signal?: AbortSignal,
-): Promise<Blob> {
-  if (signal?.aborted) {
-    throw new DOMException("Aborted", "AbortError");
-  }
-
-  const sourceUrl = URL.createObjectURL(segment.blob);
-  const video = document.createElement("video");
-  video.src = sourceUrl;
-  video.playsInline = true;
-  video.preload = "auto";
-  video.crossOrigin = "anonymous";
-
-  let audioCtx: AudioContext | null = null;
-  let recorder: MediaRecorder | null = null;
-  let rafId: number | null = null;
-  let drawTimer: ReturnType<typeof setInterval> | null = null;
-  let cleaned = false;
-
-  const cleanup = () => {
-    if (cleaned) return;
-    cleaned = true;
-    if (rafId !== null) {
-      cancelAnimationFrame(rafId);
-      rafId = null;
-    }
-    if (drawTimer !== null) {
-      clearInterval(drawTimer);
-      drawTimer = null;
-    }
-    video.pause();
-    video.removeAttribute("src");
-    video.load();
-    URL.revokeObjectURL(sourceUrl);
-    if (audioCtx && audioCtx.state !== "closed") {
-      audioCtx.close().catch(() => {});
-    }
-    audioCtx = null;
-  };
-
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const onLoaded = () => {
-        video.removeEventListener("error", onError);
-        resolve();
-      };
-      const onError = () => {
-        video.removeEventListener("loadeddata", onLoaded);
-        reject(new Error("Failed to decode video for subtitle export."));
-      };
-      if (video.readyState >= 2) {
-        resolve();
-        return;
-      }
-      video.addEventListener("loadeddata", onLoaded, { once: true });
-      video.addEventListener("error", onError, { once: true });
-      video.load();
-    });
-
-    if (signal?.aborted) {
-      throw new DOMException("Aborted", "AbortError");
-    }
-
-    const width = video.videoWidth || 1280;
-    const height = video.videoHeight || 720;
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) {
-      throw new Error("Could not initialize canvas for subtitle rendering.");
-    }
-
-    const estimatedDurationSec = Number.isFinite(video.duration) && video.duration > 0
-      ? video.duration
-      : Math.max(0.1, (segment.endTimestamp - segment.startTimestamp) / 1000);
-
-    const stream = canvas.captureStream(30);
-
-    // Silently attach audio track if browser supports MediaElementAudioSourceNode
-    try {
-      const AudioContextClass =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext })
-          .webkitAudioContext;
-      if (
-        AudioContextClass &&
-        typeof AudioContextClass.prototype.createMediaElementSource === "function"
-      ) {
-        audioCtx = new AudioContextClass();
-        const source = audioCtx.createMediaElementSource(video);
-        const dest = audioCtx.createMediaStreamDestination();
-        source.connect(dest);
-        for (const track of dest.stream.getAudioTracks()) {
-          if (track.readyState === "live") {
-            stream.addTrack(track);
-          }
-        }
-      }
-    } catch {
-      // Proceed video-only if audio graph is unavailable
-    }
-
-    const selectedMime = selectPreferredMimeType();
-    const mimeType = selectedMime || "video/webm";
-    const chunks: Blob[] = [];
-
-    const drawFrame = () => {
-      try {
-        ctx.drawImage(video, 0, 0, width, height);
-      } catch {
-        // ignore if frame not yet ready
-      }
-      const absMs = segment.startTimestamp + video.currentTime * 1000;
-      const active = transcripts.find(
-        (t) => absMs >= t.startTimestamp && absMs <= t.endTimestamp,
-      );
-      if (active) {
-        drawSubtitleOverlay(ctx, width, height, active);
-      }
-      onSegmentProgress?.(
-        Math.min(0.99, Math.max(0, video.currentTime / estimatedDurationSec)),
-      );
-    };
-
-    const resultBlob = await new Promise<Blob>((resolve, reject) => {
-      const onAbort = () => {
-        if (recorder && recorder.state !== "inactive") {
-          try {
-            recorder.stop();
-          } catch {
-            // ignore
-          }
-        }
-        reject(new DOMException("Aborted", "AbortError"));
-      };
-      signal?.addEventListener("abort", onAbort, { once: true });
-
-      try {
-        recorder = new MediaRecorder(stream, {
-          videoBitsPerSecond: 1_500_000,
-          ...(selectedMime ? { mimeType: selectedMime } : {}),
-        });
-      } catch (err) {
-        signal?.removeEventListener("abort", onAbort);
-        reject(err);
-        return;
-      }
-
-      recorder.ondataavailable = (e: BlobEvent) => {
-        if (e.data && e.data.size > 0) chunks.push(e.data);
-      };
-      recorder.onerror = () => {
-        signal?.removeEventListener("abort", onAbort);
-        reject(new Error("MediaRecorder failed while burning subtitles."));
-      };
-      recorder.onstop = () => {
-        signal?.removeEventListener("abort", onAbort);
-        if (signal?.aborted) {
-          reject(new DOMException("Aborted", "AbortError"));
-          return;
-        }
-        onSegmentProgress?.(1);
-        resolve(new Blob(chunks, { type: chunks[0]?.type || mimeType }));
-      };
-
-      const onEnded = () => {
-        drawFrame();
-        if (recorder && recorder.state !== "inactive") {
-          try {
-            recorder.stop();
-          } catch {
-            // ignore
-          }
-        }
-      };
-      const onVideoError = () => {
-        signal?.removeEventListener("abort", onAbort);
-        if (recorder && recorder.state !== "inactive") {
-          try {
-            recorder.stop();
-          } catch {
-            // ignore
-          }
-        }
-        reject(new Error("Video playback error during subtitle export."));
-      };
-
-      video.addEventListener("ended", onEnded, { once: true });
-      video.addEventListener("error", onVideoError, { once: true });
-
-      drawFrame();
-      recorder.start(1_000);
-
-      const tick = () => {
-        if (cleaned || signal?.aborted || video.ended) return;
-        drawFrame();
-        rafId = requestAnimationFrame(tick);
-      };
-      rafId = requestAnimationFrame(tick);
-      // Fallback timer keeps frames flowing if rAF is throttled
-      drawTimer = setInterval(() => {
-        if (cleaned || signal?.aborted || video.ended) return;
-        drawFrame();
-      }, 100);
-
-      video.play().catch((err) => {
-        signal?.removeEventListener("abort", onAbort);
-        if (recorder && recorder.state !== "inactive") {
-          try {
-            recorder.stop();
-          } catch {
-            // ignore
-          }
-        }
-        reject(err);
-      });
-    });
-
-    return resultBlob;
-  } finally {
-    cleanup();
-  }
 }
 
 export interface StartVideoCaptureOptions {
@@ -624,13 +315,11 @@ export class VideoCaptureManager {
       ownsStream = true;
     } else {
       const existingVideoTrack = existingStream?.getVideoTracks()[0];
-      const existingSettings = existingVideoTrack?.getSettings?.();
-      const isReusableVideo =
+      if (
+        existingStream &&
         existingVideoTrack &&
-        existingVideoTrack.readyState === "live" &&
-        (existingSettings?.width === undefined || existingSettings.width > 1);
-
-      if (existingStream && isReusableVideo) {
+        existingVideoTrack.readyState === "live"
+      ) {
         stream = existingStream;
         ownsStream = false;
       } else {
@@ -660,7 +349,7 @@ export class VideoCaptureManager {
     this.ownsStream = ownsStream;
     this.sessionId = sessionId;
     this.segmentId = crypto.randomUUID();
-    this.segmentStartTimestamp = offsetTimestamp;
+    this.segmentStartTimestamp = Math.max(offsetTimestamp, getTimestampMs());
     this.getTimestampMs = getTimestampMs;
     this.onFrameCaptured = onFrameCaptured ?? null;
     this.onVideoEnded = onVideoEnded ?? null;
@@ -984,9 +673,6 @@ export class VideoCaptureManager {
     const suffix = withSubtitles ? "-subtitled" : "";
 
     for (let idx = 0; idx < segments.length; idx++) {
-      if (options?.signal?.aborted) {
-        throw new DOMException("Aborted", "AbortError");
-      }
       const seg = segments[idx];
       const filename =
         segments.length === 1
@@ -994,21 +680,21 @@ export class VideoCaptureManager {
           : `${baseFilename}-part-${idx + 1}${suffix}.webm`;
 
       if (withSubtitles) {
-        const burnedBlob = await renderSubtitledVideoBlob(
-          seg,
+        const cues = buildSegmentSubtitleCues(
           transcripts,
-          (ratio) => {
-            const total = ((idx + ratio) / segments.length) * 100;
-            options?.onProgress?.(Math.round(total));
-          },
-          options?.signal,
+          seg.startTimestamp,
+          seg.endTimestamp,
         );
-        triggerBlobDownload(URL.createObjectURL(burnedBlob), filename);
+        const rawBytes = new Uint8Array(await seg.blob.arrayBuffer());
+        const muxed = embedSubtitlesInWebm(rawBytes, cues);
+        const outBlob = new Blob([muxed], {
+          type: seg.mimeType || "video/webm",
+        });
+        triggerBlobDownload(URL.createObjectURL(outBlob), filename);
       } else {
         triggerBlobDownload(URL.createObjectURL(seg.blob), filename);
       }
     }
-    options?.onProgress?.(100);
     return true;
   }
 }

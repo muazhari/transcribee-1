@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 
-export const DEFAULT_LEFT_WIDTH = 320;
-export const DEFAULT_RIGHT_WIDTH = 384;
+const DEFAULT_LEFT_WIDTH = 320;
+const DEFAULT_RIGHT_WIDTH = 384;
 export const MIN_LEFT_WIDTH = 220;
 export const MIN_RIGHT_WIDTH = 260;
 const MIN_MAIN_WIDTH = 320;

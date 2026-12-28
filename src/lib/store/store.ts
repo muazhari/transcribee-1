@@ -8,7 +8,7 @@ import transcriptionReducer from "./slices/transcriptionSlice";
 import chatContextReducer from "./slices/chatContextSlice";
 import persistenceReducer from "./slices/persistenceSlice";
 
-export const CONFIG_STORAGE_KEY = "transcribee:config";
+const CONFIG_STORAGE_KEY = "transcribee:config";
 
 function normalizeLoadedConfig(rawConfig: Record<string, unknown>): ConfigState {
   const merged: Record<string, unknown> = { ...initialConfigState, ...rawConfig };

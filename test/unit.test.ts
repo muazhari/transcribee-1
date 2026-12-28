@@ -25,6 +25,10 @@ import {
   getVideoTimeRanges,
   selectContextFrames,
 } from "../src/lib/services/videoCapture";
+import {
+  buildSegmentSubtitleCues,
+  embedSubtitlesInWebm,
+} from "../src/lib/utils/webmSubtitles";
 import { VideoChunk, VideoFrame } from "../src/lib/services/db";
 
 function makeTranscript(
@@ -515,6 +519,141 @@ describe("videoCapture helpers", () => {
     assert.deepEqual(
       withExtra.transcripts.map((t) => t.id),
       ["t2"],
+    );
+  });
+});
+
+describe("webmSubtitles", () => {
+  const buildMinimalWebm = (unknownSizes: boolean): Uint8Array<ArrayBuffer> => {
+    const concat = (...parts: Uint8Array[]) => {
+      const total = parts.reduce((sum, p) => sum + p.byteLength, 0);
+      const out = new Uint8Array(total);
+      let off = 0;
+      for (const p of parts) {
+        out.set(p, off);
+        off += p.byteLength;
+      }
+      return out;
+    };
+    const vint = (val: number) => Uint8Array.of(0x80 | val);
+    const elem = (id: number[], payload: Uint8Array, unknown = false) =>
+      concat(
+        Uint8Array.from(id),
+        unknown ? Uint8Array.of(0xff) : vint(payload.byteLength),
+        payload,
+      );
+
+    const ebml = elem(
+      [0x1a, 0x45, 0xdf, 0xa3],
+      elem([0x42, 0x82], new TextEncoder().encode("webm")),
+    );
+    const info = elem(
+      [0x15, 0x49, 0xa9, 0x66],
+      elem([0x2a, 0xd7, 0xb1], Uint8Array.of(0x0f, 0x42, 0x40)), // 1_000_000 ns
+    );
+    const tracks = elem(
+      [0x16, 0x54, 0xae, 0x6b],
+      elem(
+        [0xae],
+        concat(
+          elem([0xd7], Uint8Array.of(1)), // TrackNumber = 1
+          elem([0x73, 0xc5], Uint8Array.of(0x11)), // TrackUID = 0x11
+          elem([0x83], Uint8Array.of(1)), // TrackType = video
+          elem([0x86], new TextEncoder().encode("V_VP8")),
+        ),
+      ),
+    );
+    const simpleBlock = elem(
+      [0xa3],
+      Uint8Array.of(0x81, 0x00, 0x64, 0x80, 0xde, 0xad), // track 1, rel=100ms
+    );
+    const cluster = elem(
+      [0x1f, 0x43, 0xb6, 0x75],
+      concat(
+        elem([0xe7], Uint8Array.of(0)), // ClusterTimestamp = 0
+        simpleBlock,
+      ),
+      unknownSizes,
+    );
+    const seg = elem(
+      [0x18, 0x53, 0x80, 0x67],
+      concat(info, tracks, cluster),
+      unknownSizes,
+    );
+    return concat(ebml, seg);
+  };
+
+  test("buildSegmentSubtitleCues filters overlapping transcripts and offsets to segment start", () => {
+    const cues = buildSegmentSubtitleCues(
+      [
+        makeTranscript("before", {
+          startTimestamp: 0,
+          endTimestamp: 5000,
+          text: "Before segment",
+        }),
+        makeTranscript("inside", {
+          speakerId: "2",
+          startTimestamp: 5500,
+          endTimestamp: 7200,
+          text: "Hello",
+          translation: "Halo",
+        }),
+        makeTranscript("empty", {
+          startTimestamp: 6000,
+          endTimestamp: 6500,
+          text: "   ",
+        }),
+        makeTranscript("after", {
+          startTimestamp: 15000,
+          endTimestamp: 17000,
+          text: "Too far after",
+        }),
+      ],
+      5000,
+      10000,
+    );
+    assert.deepEqual(cues, [
+      { startMs: 500, endMs: 2200, text: "Speaker 2: Hello\n(Halo)" },
+    ]);
+  });
+
+  test("embedSubtitlesInWebm injects D_WEBVTT/SUBTITLES track and BlockGroups with unknown-size WebM", () => {
+    const input = buildMinimalWebm(true);
+    const muxed = embedSubtitlesInWebm(input, [
+      { startMs: 200, endMs: 1200, text: "Speaker 1: First cue" },
+      { startMs: 40000, endMs: 42000, text: "Speaker 2: Late cue" },
+    ]);
+    const text = Buffer.from(muxed).toString("latin1");
+
+    assert.ok(text.includes("D_WEBVTT/SUBTITLES"));
+    assert.ok(text.includes("\n\nSpeaker 1: First cue"));
+    assert.ok(text.includes("\n\nSpeaker 2: Late cue"));
+    // Verify BlockGroup (0xA0) + BlockDuration (0x9B) bytes are present
+    assert.ok(muxed.includes(0xa0));
+    assert.ok(muxed.includes(0x9b));
+    // Verify original video simpleBlock payload is preserved untouched
+    assert.ok(text.includes("V_VP8"));
+    // TrackNumber 2 (0x82) and relative timestamp 200ms (0x00c8) for first cue
+    const firstCueIdx = text.indexOf("\n\nSpeaker 1: First cue");
+    assert.equal(muxed[firstCueIdx - 4], 0x82);
+    assert.equal(muxed[firstCueIdx - 3], 0x00);
+    assert.equal(muxed[firstCueIdx - 2], 0xc8);
+    assert.equal(muxed[firstCueIdx - 1], 0x00);
+    // Standalone cluster created for late cue (>32.7s past cluster 0) with rel=0
+    const lateCueIdx = text.indexOf("\n\nSpeaker 2: Late cue");
+    assert.equal(muxed[lateCueIdx - 4], 0x82);
+    assert.equal(muxed[lateCueIdx - 3], 0x00);
+    assert.equal(muxed[lateCueIdx - 2], 0x00);
+  });
+
+  test("embedSubtitlesInWebm passes through empty cues and non-WebM bytes unchanged", () => {
+    const valid = buildMinimalWebm(false);
+    assert.strictEqual(embedSubtitlesInWebm(valid, []), valid);
+
+    const garbage = Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
+    assert.strictEqual(
+      embedSubtitlesInWebm(garbage, [{ startMs: 0, endMs: 1000, text: "Hi" }]),
+      garbage,
     );
   });
 });

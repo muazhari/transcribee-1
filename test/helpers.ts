@@ -354,18 +354,26 @@ export async function setupMockEnvironment(
         { kind: "audioinput", deviceId: "default", label: "Mock Mic" },
         { kind: "audiooutput", deviceId: "default", label: "Mock Speaker" },
       ];
-      const createCanvasVideoTrack = (label: string, color: string, globalDrawName: string) => {
+      const createCanvasVideoTrack = (
+        label: string,
+        color: string,
+        globalDrawName: string,
+        width = 320,
+        height = 180,
+      ) => {
         const canvas = document.createElement("canvas");
-        canvas.width = 320;
-        canvas.height = 180;
+        canvas.width = width;
+        canvas.height = height;
         const draw = (text: string, bg = color) => {
           const ctx = canvas.getContext("2d");
           if (!ctx) return;
           ctx.fillStyle = bg;
           ctx.fillRect(0, 0, canvas.width, canvas.height);
-          ctx.fillStyle = "#ffffff";
-          ctx.font = "bold 20px sans-serif";
-          ctx.fillText(text, 20, 96);
+          if (text) {
+            ctx.fillStyle = "#ffffff";
+            ctx.font = "bold 20px sans-serif";
+            ctx.fillText(text, 20, 96);
+          }
         };
         draw(label, color);
         (window as any)[globalDrawName] = draw;

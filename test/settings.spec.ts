@@ -11,6 +11,10 @@ test.describe("Settings & Audio Routing Suite", () => {
 
     await page.locator('button[title="Open Settings"]').click();
 
+    await expect(page.getByText("Audio Capture Source")).toBeVisible();
+    await expect(page.getByText("Video Capture Source")).toBeVisible();
+    await expect(page.getByText("Audio Capture Routing")).toHaveCount(0);
+
     // Clear all language hints and attempt to save with empty Soniox key
     await page.locator('button[title="Clear all"]').click();
     await page.getByRole("button", { name: "Save", exact: true }).click();

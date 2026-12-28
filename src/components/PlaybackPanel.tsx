@@ -27,6 +27,10 @@ interface VideoSegmentWithUrl extends CompiledVideoSegment {
   url: string;
 }
 
+interface WebkitDocument extends Document {
+  webkitFullscreenElement?: Element | null;
+}
+
 const SPEED_RATES = [0.5, 1.0, 1.25, 1.5, 2.0] as const;
 
 export default function PlaybackPanel({
@@ -47,11 +51,18 @@ export default function PlaybackPanel({
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const videoStageRef = useRef<HTMLDivElement | null>(null);
   const videoContainerRef = useRef<HTMLDivElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
   const videoUrlsRef = useRef<string[]>([]);
   const pendingSeekRef = useRef<number | null>(null);
+  const prevActiveTranscriptIdRef = useRef<string | null>(null);
   const fsHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isHoveringFsControlsRef = useRef(false);
+  const isInteractingFsControlsRef = useRef(false);
+  const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
+  const lastPointerTypeRef = useRef<string>("mouse");
 
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [videoSegments, setVideoSegments] = useState<VideoSegmentWithUrl[]>([]);
@@ -111,6 +122,7 @@ export default function PlaybackPanel({
 
   const activeSegment =
     activeSegmentIndex !== -1 ? videoSegments[activeSegmentIndex] : null;
+  const hasActiveSegment = Boolean(activeSegment);
 
   // Fallback segment shown when user clicks "Jump to video" in a gap
   const nearestVideoSegment = useMemo(() => {
@@ -126,37 +138,103 @@ export default function PlaybackPanel({
     }
   }, [initialSeekMs]);
 
+  const clearFsHideTimer = useCallback(() => {
+    if (fsHideTimerRef.current) {
+      clearTimeout(fsHideTimerRef.current);
+      fsHideTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleFsHide = useCallback(
+    (delayMs = 3000) => {
+      clearFsHideTimer();
+      if (
+        !isFullscreen ||
+        !isPlaying ||
+        !hasActiveSegment ||
+        isHoveringFsControlsRef.current ||
+        isInteractingFsControlsRef.current
+      ) {
+        return;
+      }
+      fsHideTimerRef.current = setTimeout(() => {
+        if (
+          !isHoveringFsControlsRef.current &&
+          !isInteractingFsControlsRef.current
+        ) {
+          setShowFsControls(false);
+        }
+      }, delayMs);
+    },
+    [clearFsHideTimer, isFullscreen, isPlaying, hasActiveSegment],
+  );
+
   // Track fullscreen state for videoContainerRef
   useEffect(() => {
     const handleFsChange = () => {
-      const active = document.fullscreenElement === videoContainerRef.current;
+      const fsEl =
+        document.fullscreenElement ??
+        (document as WebkitDocument).webkitFullscreenElement ??
+        null;
+      const active = fsEl === videoContainerRef.current;
       setIsFullscreen(active);
       setShowFsControls(true);
+      if (!active) {
+        clearFsHideTimer();
+        isHoveringFsControlsRef.current = false;
+        isInteractingFsControlsRef.current = false;
+        lastPointerPosRef.current = null;
+      }
     };
     document.addEventListener("fullscreenchange", handleFsChange);
+    document.addEventListener("webkitfullscreenchange", handleFsChange);
     return () => {
       document.removeEventListener("fullscreenchange", handleFsChange);
-      if (fsHideTimerRef.current) clearTimeout(fsHideTimerRef.current);
+      document.removeEventListener("webkitfullscreenchange", handleFsChange);
+      clearFsHideTimer();
     };
-  }, []);
+  }, [clearFsHideTimer]);
 
   const revealFsControls = useCallback(() => {
     setShowFsControls(true);
-    if (fsHideTimerRef.current) clearTimeout(fsHideTimerRef.current);
-    if (isPlaying && isFullscreen) {
-      fsHideTimerRef.current = setTimeout(() => {
-        setShowFsControls(false);
-      }, 3000);
-    }
-  }, [isPlaying, isFullscreen]);
+    scheduleFsHide(3000);
+  }, [scheduleFsHide]);
 
-  // Always reveal fullscreen controls when paused
+  // Keep fullscreen controls visible when paused, exited, or in a video gap; auto-hide during playback
   useEffect(() => {
-    if (!isFullscreen || !isPlaying) {
-      if (fsHideTimerRef.current) clearTimeout(fsHideTimerRef.current);
+    if (!isFullscreen) {
+      clearFsHideTimer();
+      isHoveringFsControlsRef.current = false;
+      isInteractingFsControlsRef.current = false;
+      lastPointerPosRef.current = null;
       Promise.resolve().then(() => setShowFsControls(true));
+      return;
     }
-  }, [isFullscreen, isPlaying]);
+    if (!isPlaying || !hasActiveSegment) {
+      clearFsHideTimer();
+      Promise.resolve().then(() => setShowFsControls(true));
+      return;
+    }
+    scheduleFsHide(3000);
+  }, [isFullscreen, isPlaying, hasActiveSegment, clearFsHideTimer, scheduleFsHide]);
+
+  // Clear slider/button drag state on global pointer release while fullscreen
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const handlePointerRelease = () => {
+      if (!isInteractingFsControlsRef.current) return;
+      isInteractingFsControlsRef.current = false;
+      if (!isHoveringFsControlsRef.current) {
+        scheduleFsHide(3000);
+      }
+    };
+    window.addEventListener("pointerup", handlePointerRelease);
+    window.addEventListener("pointercancel", handlePointerRelease);
+    return () => {
+      window.removeEventListener("pointerup", handlePointerRelease);
+      window.removeEventListener("pointercancel", handlePointerRelease);
+    };
+  }, [isFullscreen, scheduleFsHide]);
 
   // Compile WAV URL & Video segment URLs when activeSessionId changes
   useEffect(() => {
@@ -319,17 +397,86 @@ export default function PlaybackPanel({
     }
   };
 
-  // Gently scroll active transcript segment into view only during active playback
+  // Gently scroll ONLY the playback panel to follow the active transcript when user is focused on transcripts
   useEffect(() => {
-    if (isPlaying && activeTranscriptId && !isFullscreen) {
-      const card = document.getElementById(
-        `transcript-card-${activeTranscriptId}`,
-      );
-      if (card) {
-        card.scrollIntoView({ block: "nearest", behavior: "smooth" });
-      }
+    const prevId = prevActiveTranscriptIdRef.current;
+    prevActiveTranscriptIdRef.current = activeTranscriptId;
+
+    if (!isPlaying || !activeTranscriptId || isFullscreen || lightboxFrame) {
+      return;
     }
-  }, [isPlaying, activeTranscriptId, isFullscreen]);
+    if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+      return;
+    }
+
+    const panelEl = scrollContainerRef.current;
+    if (!panelEl) return;
+
+    const activeEl = document.activeElement;
+    if (
+      (activeEl && activeEl !== document.body && !panelEl.contains(activeEl)) ||
+      activeEl instanceof HTMLInputElement ||
+      activeEl instanceof HTMLTextAreaElement ||
+      activeEl instanceof HTMLSelectElement ||
+      (activeEl instanceof HTMLElement && activeEl.isContentEditable)
+    ) {
+      return;
+    }
+
+    const containerRect = panelEl.getBoundingClientRect();
+    if (
+      hasVideo &&
+      showVideo &&
+      videoStageRef.current &&
+      videoStageRef.current.getBoundingClientRect().bottom >
+        containerRect.top + 24
+    ) {
+      return;
+    }
+
+    const card = document.getElementById(
+      `transcript-card-${activeTranscriptId}`,
+    );
+    if (!card) return;
+    const prevCard = prevId
+      ? document.getElementById(`transcript-card-${prevId}`)
+      : null;
+
+    const isVisibleInContainer = (el: HTMLElement) => {
+      const rect = el.getBoundingClientRect();
+      return (
+        rect.bottom > containerRect.top + 8 &&
+        rect.top < containerRect.bottom - 8
+      );
+    };
+
+    const cardRect = card.getBoundingClientRect();
+    if (
+      cardRect.top >= containerRect.top &&
+      cardRect.bottom <= containerRect.bottom
+    ) {
+      return;
+    }
+
+    if (!isVisibleInContainer(card) && !(prevCard && isVisibleInContainer(prevCard))) {
+      return;
+    }
+
+    const padding = 12;
+    const targetTop =
+      cardRect.bottom > containerRect.bottom - padding
+        ? panelEl.scrollTop + (cardRect.bottom - containerRect.bottom) + padding
+        : panelEl.scrollTop + (cardRect.top - containerRect.top) - padding;
+
+    panelEl.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
+  }, [
+    isPlaying,
+    activeTranscriptId,
+    isFullscreen,
+    lightboxFrame,
+    hasVideo,
+    showVideo,
+  ]);
 
   const handlePlayPause = useCallback(() => {
     const master = hasAudio ? audioRef.current : videoRef.current;
@@ -418,7 +565,10 @@ export default function PlaybackPanel({
     const el = videoContainerRef.current;
     if (!el || typeof document === "undefined") return;
     try {
-      if (document.fullscreenElement) {
+      const fsEl =
+        document.fullscreenElement ??
+        (document as WebkitDocument).webkitFullscreenElement;
+      if (fsEl) {
         await document.exitFullscreen();
       } else if (el.requestFullscreen) {
         await el.requestFullscreen();
@@ -446,7 +596,10 @@ export default function PlaybackPanel({
     formatMsToTime(isNaN(secs) ? 0 : Math.round(secs * 1000));
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col bg-neutral-900 text-white min-w-0 overflow-y-auto">
+    <div
+      ref={scrollContainerRef}
+      className="flex-1 min-h-0 flex flex-col bg-neutral-900 text-white min-w-0 overflow-y-auto"
+    >
       {/* Hidden Audio Primitive (Master Clock when present) */}
       {audioUrl && (
         <audio
@@ -464,7 +617,7 @@ export default function PlaybackPanel({
 
       {/* Synchronized Video Stage */}
       {hasVideo && (
-        <div className="px-4 sm:px-6 pt-3 shrink-0">
+        <div ref={videoStageRef} className="px-4 sm:px-6 pt-3 shrink-0">
           <div className="bg-neutral-950/90 border border-white/10 rounded-2xl overflow-hidden shadow-xl">
             {/* Stage Toolbar */}
             <div className="px-3 sm:px-4 py-2 border-b border-white/10 flex items-center justify-between gap-2 flex-wrap">
@@ -548,11 +701,50 @@ export default function PlaybackPanel({
             {showVideo && (
               <div
                 ref={videoContainerRef}
-                onMouseMove={isFullscreen ? revealFsControls : undefined}
-                onFocusCapture={isFullscreen ? revealFsControls : undefined}
-                className={`relative bg-black flex items-center justify-center overflow-hidden ${
+                onPointerMove={
                   isFullscreen
-                    ? "w-full h-full max-h-none aspect-auto"
+                    ? (e) => {
+                        const prev = lastPointerPosRef.current;
+                        if (
+                          !prev ||
+                          Math.hypot(e.clientX - prev.x, e.clientY - prev.y) > 1
+                        ) {
+                          lastPointerPosRef.current = {
+                            x: e.clientX,
+                            y: e.clientY,
+                          };
+                          revealFsControls();
+                        }
+                      }
+                    : undefined
+                }
+                onPointerEnter={isFullscreen ? revealFsControls : undefined}
+                onPointerDown={
+                  isFullscreen
+                    ? (e) => {
+                        lastPointerTypeRef.current = e.pointerType;
+                        revealFsControls();
+                      }
+                    : undefined
+                }
+                onPointerLeave={
+                  isFullscreen
+                    ? () => {
+                        isHoveringFsControlsRef.current = false;
+                        if (
+                          isPlaying &&
+                          hasActiveSegment &&
+                          !isInteractingFsControlsRef.current
+                        ) {
+                          scheduleFsHide(600);
+                        }
+                      }
+                    : undefined
+                }
+                onFocusCapture={isFullscreen ? revealFsControls : undefined}
+                className={`relative isolate bg-black flex items-center justify-center overflow-hidden ${
+                  isFullscreen
+                    ? `w-full h-full max-h-none aspect-auto ${isPlaying && !showFsControls ? "cursor-none" : ""}`
                     : "w-full max-h-[42vh] aspect-video mx-auto"
                 }`}
               >
@@ -562,7 +754,21 @@ export default function PlaybackPanel({
                     src={activeSegment.url}
                     muted={hasAudio ? true : isMuted}
                     playsInline
-                    onClick={isFullscreen ? handlePlayPause : undefined}
+                    onClick={
+                      isFullscreen
+                        ? () => {
+                            if (
+                              lastPointerTypeRef.current === "touch" &&
+                              !showFsControls
+                            ) {
+                              revealFsControls();
+                              return;
+                            }
+                            handlePlayPause();
+                            revealFsControls();
+                          }
+                        : undefined
+                    }
                     onPlay={() => {
                       if (!hasAudio) setIsPlaying(true);
                     }}
@@ -595,10 +801,10 @@ export default function PlaybackPanel({
                         e.currentTarget.playbackRate = playbackRate;
                       }
                     }}
-                    className={`w-full h-full object-contain ${isFullscreen ? "cursor-pointer" : ""}`}
+                    className={`relative z-0 block w-full h-full object-contain ${isFullscreen && !(isPlaying && !showFsControls) ? "cursor-pointer" : ""}`}
                   />
                 ) : (
-                  <div className="flex flex-col items-center justify-center gap-2 p-6 text-center text-neutral-400">
+                  <div className="relative z-10 flex flex-col items-center justify-center gap-2 p-6 text-center text-neutral-400">
                     <span className="text-sm font-medium">
                       No video at {formatMsToTime(timeMs)}
                     </span>
@@ -622,8 +828,12 @@ export default function PlaybackPanel({
 
                 {showCaptions && activeTranscript && activeSegment && (
                   <div
-                    className={`pointer-events-none absolute inset-x-4 flex justify-center transition-all ${
-                      isFullscreen ? "bottom-24" : "bottom-3"
+                    className={`pointer-events-none absolute inset-x-4 z-20 flex justify-center transition-all ${
+                      isFullscreen
+                        ? showFsControls
+                          ? "bottom-28"
+                          : "bottom-6"
+                        : "bottom-3"
                     }`}
                   >
                     <div className="max-w-[90%] px-3 py-1.5 rounded-lg bg-black/80 text-white text-xs sm:text-sm font-medium text-center shadow-lg">
@@ -636,14 +846,25 @@ export default function PlaybackPanel({
                 )}
 
                 {/* Fullscreen Playback Controls Overlay */}
-                {isFullscreen && (
+                {isFullscreen && showFsControls && (
                   <div
                     aria-label="Fullscreen playback controls"
-                    className={`absolute inset-x-0 bottom-0 px-5 pt-10 pb-4 bg-gradient-to-t from-black/90 via-black/60 to-transparent flex flex-col gap-2.5 transition-opacity duration-200 ${
-                      showFsControls
-                        ? "opacity-100"
-                        : "opacity-0 pointer-events-none"
-                    }`}
+                    onClick={(e) => e.stopPropagation()}
+                    onPointerEnter={() => {
+                      isHoveringFsControlsRef.current = true;
+                      clearFsHideTimer();
+                      setShowFsControls(true);
+                    }}
+                    onPointerLeave={() => {
+                      isHoveringFsControlsRef.current = false;
+                      scheduleFsHide(2000);
+                    }}
+                    onPointerDown={() => {
+                      isInteractingFsControlsRef.current = true;
+                      clearFsHideTimer();
+                      setShowFsControls(true);
+                    }}
+                    className="absolute inset-x-0 bottom-0 z-30 [transform:translate3d(0,0,0)] px-5 pt-10 pb-4 bg-gradient-to-t from-black/95 via-black/75 to-transparent text-white flex flex-col gap-2.5"
                   >
                     {/* Timeline */}
                     <div className="flex items-center gap-3">

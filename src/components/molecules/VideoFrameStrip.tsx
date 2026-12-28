@@ -9,7 +9,6 @@ interface VideoFrameStripProps {
   activeFrameId?: string | null;
   onSelectFrame: (frame: VideoFrame) => void;
   onInspectFrame?: (frame: VideoFrame) => void;
-  defaultCollapsed?: boolean;
 }
 
 export default function VideoFrameStrip({
@@ -17,9 +16,8 @@ export default function VideoFrameStrip({
   activeFrameId = null,
   onSelectFrame,
   onInspectFrame,
-  defaultCollapsed = false,
 }: VideoFrameStripProps) {
-  const [collapsed, setCollapsed] = useState(defaultCollapsed);
+  const [collapsed, setCollapsed] = useState(false);
 
   if (frames.length === 0) return null;
 

@@ -58,6 +58,7 @@ export default function TranscriptPanel({
     isReconnecting,
     keepAliveActive,
     isCapturingVideo,
+    videoStreamVersion,
     streamError,
   } = useAppSelector((state) => state.mediaControl);
 
@@ -88,12 +89,15 @@ export default function TranscriptPanel({
     const el = liveVideoRef.current;
     if (!el) return;
     if (isCapturingVideo && previewExpanded) {
-      el.srcObject = videoCaptureManager.getLiveStream();
+      const stream = videoCaptureManager.getLiveStream();
+      if (el.srcObject !== stream) {
+        el.srcObject = stream;
+      }
       el.play().catch(() => {});
     } else {
       el.srcObject = null;
     }
-  }, [isCapturingVideo, previewExpanded]);
+  }, [isCapturingVideo, previewExpanded, videoStreamVersion]);
 
   const scrollToBottom = () => {
     isAutoScrollLocked.current = true;
@@ -233,7 +237,7 @@ export default function TranscriptPanel({
             </div>
           </div>
           {previewExpanded && (
-            <div className="w-full max-w-sm aspect-video rounded-xl overflow-hidden border border-white/10 bg-black">
+            <div className="w-full max-h-[36vh] aspect-video mx-auto rounded-xl overflow-hidden border border-white/10 bg-black flex items-center justify-center">
               <video
                 ref={liveVideoRef}
                 autoPlay

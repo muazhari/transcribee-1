@@ -310,7 +310,6 @@ export default function ChatPanel({
             setStreamedResponse(currentResponse);
           }
         },
-        controller.signal,
       );
 
       if (clearGenRef.current !== clearGen) return;
@@ -416,42 +415,47 @@ export default function ChatPanel({
 
   return (
     <div className="w-full min-w-0 h-full bg-neutral-950 lg:border-l border-white/10 flex flex-col text-white">
-      {/* Header: Token Load + Video Context + Clear */}
-      <div className="px-6 pt-5 pb-4 border-b border-white/10 flex flex-col gap-2.5">
-        <div className="flex flex-row items-center gap-3">
-          <TokenMeter tokenCount={tokenCount} tokenLimit={tokenLimit} />
-          {chatHistory.length > 0 && (
-            <Button onClick={handleClear} variant="clear" size="none">
-              Clear
-            </Button>
-          )}
-        </div>
-
-        {videoFrames.length > 0 && (
-          <div className="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              aria-pressed={includeVideoContext}
-              onClick={() => setIncludeVideoContext((prev) => !prev)}
-              className={`flex items-center gap-2 text-xs font-semibold px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
-                includeVideoContext
-                  ? "bg-violet-600/20 border-violet-500/40 text-violet-200 hover:bg-violet-600/30"
-                  : "bg-neutral-900 border-white/10 text-neutral-400 hover:text-white"
-              }`}
-            >
-              <span>🎬</span>
-              <span>Video Context</span>
-              <span className="text-[0.625rem] px-1.5 py-0.5 rounded-full bg-black/30 font-mono">
-                {includeVideoContext
-                  ? videoFrames.length > MAX_CHAT_VIDEO_FRAMES
-                    ? `${Math.min(videoFrames.length, MAX_CHAT_VIDEO_FRAMES)} / ${videoFrames.length} frames`
-                    : `${videoFrames.length} ${videoFrames.length === 1 ? "frame" : "frames"}`
-                  : "Off"}
-              </span>
-            </button>
-          </div>
+      {/* Header: Token Load + Clear */}
+      <div className="px-6 pt-5 pb-4 border-b border-white/10 flex flex-row items-center gap-3">
+        <TokenMeter tokenCount={tokenCount} tokenLimit={tokenLimit} />
+        {chatHistory.length > 0 && (
+          <Button onClick={handleClear} variant="clear" size="none">
+            Clear
+          </Button>
         )}
       </div>
+
+      {/* Video Context Bar */}
+      {videoFrames.length > 0 && (
+        <div
+          aria-label="Video context"
+          className="px-6 py-2.5 border-b border-white/10 bg-neutral-900/50 flex items-center justify-between gap-3"
+        >
+          <button
+            type="button"
+            aria-pressed={includeVideoContext}
+            onClick={() => setIncludeVideoContext((prev) => !prev)}
+            className={`flex items-center gap-2 text-xs font-semibold px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
+              includeVideoContext
+                ? "bg-violet-600/20 border-violet-500/40 text-violet-200 hover:bg-violet-600/30"
+                : "bg-neutral-900 border-white/10 text-neutral-400 hover:text-white"
+            }`}
+          >
+            <span>🎬</span>
+            <span>Video Context</span>
+            <span className="text-[0.625rem] px-1.5 py-0.5 rounded-full bg-black/30 font-mono">
+              {includeVideoContext
+                ? videoFrames.length > MAX_CHAT_VIDEO_FRAMES
+                  ? `${Math.min(videoFrames.length, MAX_CHAT_VIDEO_FRAMES)} / ${videoFrames.length} frames`
+                  : `${videoFrames.length} ${videoFrames.length === 1 ? "frame" : "frames"}`
+                : "Off"}
+            </span>
+          </button>
+          <span className="text-[0.6875rem] text-neutral-500 truncate">
+            {includeVideoContext ? "Included in prompts" : "Excluded"}
+          </span>
+        </div>
+      )}
 
       {/* Warnings & Notices */}
       {tokenLimitTruncated && (

@@ -375,7 +375,7 @@ export default function SettingsDrawer({
           <div className="flex flex-col gap-4 bg-neutral-800/40 p-4 rounded-xl border border-white/5">
             <div className="flex items-center justify-between border-b border-white/5 pb-2">
               <span className="text-xs font-bold tracking-wider text-neutral-400 uppercase">
-                Features
+                Transcriber Features
               </span>
             </div>
 
@@ -450,9 +450,9 @@ export default function SettingsDrawer({
             )}
           </div>
 
-          {/* Audio Capture Routing */}
+          {/* Audio Capture Source */}
           <Select
-            label="Audio Capture Routing"
+            label="Audio Capture Source"
             error={errors.audioRouting?.message}
             options={[
               { value: "mic-only", label: "Microphone Only" },

@@ -2,14 +2,14 @@ import React from "react";
 
 interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: "primary" | "secondary" | "danger" | "ghost" | "icon" | "clear";
-  size?: "xs" | "sm" | "md" | "lg" | "none";
+  size?: "sm" | "none";
   fullWidth?: boolean;
 }
 
 export default function Button({
   children,
   variant = "secondary",
-  size = "md",
+  size = "sm",
   fullWidth = false,
   className = "",
   ...props
@@ -26,10 +26,7 @@ export default function Button({
   };
 
   const sizes = {
-    xs: "px-2.5 py-1.5 rounded-lg text-[0.625rem]",
     sm: "px-3 py-1.5 rounded-lg text-xs",
-    md: "px-4 py-2 rounded-xl text-sm",
-    lg: "px-6 py-3 rounded-2xl text-base",
     none: "",
   };
 

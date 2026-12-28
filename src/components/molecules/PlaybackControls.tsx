@@ -83,7 +83,7 @@ export default function PlaybackControls({
       </div>
 
       {/* Transport + Speed + Volume */}
-      <div className="flex flex-wrap items-center justify-center sm:justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-3">
         {/* Playback States */}
         <div className="flex items-center justify-center gap-2 shrink-0">
           <Button

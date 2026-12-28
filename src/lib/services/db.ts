@@ -58,7 +58,7 @@ export interface VideoFrame {
 const DB_NAME = "TranscribeeDB";
 const DB_VERSION = 2;
 // Audio is stored in ~1s records; range queries look back this far.
-export const MAX_AUDIO_CHUNK_MS = 2000;
+const MAX_AUDIO_CHUNK_MS = 2000;
 
 class TranscribeeDB {
   private dbPromise: Promise<IDBDatabase> | null = null;
@@ -319,42 +319,6 @@ class TranscribeeDB {
   async getSessionVideoChunks(sessionId: string): Promise<VideoChunk[]> {
     const chunks = await this.getByIndex<VideoChunk>("videoChunks", "sessionId", sessionId);
     return chunks.sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
-  }
-
-  async hasVideoChunks(sessionId: string): Promise<boolean> {
-    const store = await this.getStore("videoChunks");
-    const count = await this.req(store.index("sessionId").count(sessionId));
-    return count > 0;
-  }
-
-  async getSessionVideoRanges(
-    sessionId: string,
-  ): Promise<Array<{ startTimestamp: number; endTimestamp: number }>> {
-    const chunks = await this.getSessionVideoChunks(sessionId);
-    if (chunks.length === 0) return [];
-    const ranges = new Map<
-      string,
-      { startTimestamp: number; endTimestamp: number }
-    >();
-    for (const chunk of chunks) {
-      const existing = ranges.get(chunk.segmentId);
-      if (!existing) {
-        ranges.set(chunk.segmentId, {
-          startTimestamp: chunk.startTimestamp,
-          endTimestamp: chunk.endTimestamp,
-        });
-      } else {
-        if (chunk.startTimestamp < existing.startTimestamp) {
-          existing.startTimestamp = chunk.startTimestamp;
-        }
-        if (chunk.endTimestamp > existing.endTimestamp) {
-          existing.endTimestamp = chunk.endTimestamp;
-        }
-      }
-    }
-    return Array.from(ranges.values()).sort(
-      (a, b) => a.startTimestamp - b.startTimestamp,
-    );
   }
 
   // --- Video Frames ---

@@ -20,6 +20,7 @@ import {
 } from "@/lib/store/slices/chatContextSlice";
 import { setStreamError } from "@/lib/store/slices/mediaControlSlice";
 import { getSessionTitle } from "@/lib/utils/transcriptUtils";
+import { getVideoTimeRanges } from "../lib/services/videoCapture";
 
 import Button from "./atoms/Button";
 import SearchBar from "./molecules/SearchBar";
@@ -59,12 +60,13 @@ export default function SessionPanel({
 
     // Fetch transcripts and Chats from DB, ignoring stale responses if user switched again
     try {
-      const [transcripts, chats, videoFrames, videoRanges] = await Promise.all([
+      const [transcripts, chats, videoFrames, videoChunks] = await Promise.all([
         db.getTranscripts(session.id),
         db.getChatPairs(session.id),
         db.getVideoFrames(session.id),
-        db.getSessionVideoRanges(session.id),
+        db.getSessionVideoChunks(session.id),
       ]);
+      const videoRanges = getVideoTimeRanges(videoChunks);
       if (selectedSessionIdRef.current !== session.id) return;
       dispatch(setTranscripts(transcripts));
 

@@ -83,7 +83,7 @@ export class KeepAliveManager {
 
   // --- Screen Wake Lock API ---
 
-  async requestWakeLock(): Promise<void> {
+  private async requestWakeLock(): Promise<void> {
     if (
       typeof navigator === "undefined" ||
       !("wakeLock" in navigator) ||
@@ -128,7 +128,7 @@ export class KeepAliveManager {
     }
   }
 
-  async releaseWakeLock(): Promise<void> {
+  private async releaseWakeLock(): Promise<void> {
     if (this.wakeLockSentinel) {
       try {
         await this.wakeLockSentinel.release();

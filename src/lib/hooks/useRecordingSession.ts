@@ -55,6 +55,7 @@ export function useRecordingSession(openSettings: () => void) {
   const pendingSave = useRef<Transcript[] | null>(null);
   const currentStreamOffsetRef = useRef<number>(0);
   const isStartingRef = useRef(false);
+  const isTogglingVideoRef = useRef(false);
 
   const flushSave = useCallback(() => {
     const pending = pendingSave.current;
@@ -169,9 +170,6 @@ export function useRecordingSession(openSettings: () => void) {
             dispatch(setIsReconnecting(false));
 
             if (!audioCaptureManager.isRunning) {
-              const shouldCaptureScreenStream =
-                config.enableVideoCapture &&
-                config.videoCaptureSource === "screen";
               audioCaptureManager
                 .start(
                   activeSession.id,
@@ -179,7 +177,6 @@ export function useRecordingSession(openSettings: () => void) {
                   (pcmData) => sonioxStreamClient.sendAudio(pcmData),
                   offsetTimestamp,
                   handleTrackEnded,
-                  shouldCaptureScreenStream,
                 )
                 .then(async () => {
                   if (!config.enableVideoCapture) return;
@@ -379,7 +376,6 @@ export function useRecordingSession(openSettings: () => void) {
               (pcmData) => sonioxStreamClient.sendAudio(pcmData),
               resumeOffset,
               handleTrackEnded,
-              wasCapturing && next.videoCaptureSource === "screen",
             );
             if (wasCapturing) {
               try {
@@ -401,10 +397,10 @@ export function useRecordingSession(openSettings: () => void) {
               }
             }
           } catch (err: unknown) {
-            console.error("Audio rerouting failed:", err);
+            console.error("Audio source switch failed:", err);
             const errMsg = err instanceof Error ? err.message : String(err);
-            alert(`Audio rerouting failed: ${errMsg}`);
-            await stopRecordingWithError(`Audio rerouting failed: ${errMsg}`);
+            alert(`Audio source switch failed: ${errMsg}`);
+            await stopRecordingWithError(`Audio source switch failed: ${errMsg}`);
             return;
           }
         } else if (
@@ -456,25 +452,31 @@ export function useRecordingSession(openSettings: () => void) {
       return;
     }
 
-    if (videoCaptureManager.isRunning) {
-      await stopVideoCapture();
-    } else {
-      try {
+    if (isTogglingVideoRef.current) return;
+    isTogglingVideoRef.current = true;
+    try {
+      if (videoCaptureManager.isRunning) {
+        await stopVideoCapture();
+      } else {
         await startVideoCapture(
           activeSession.id,
           audioCaptureManager.getRecordedDurationMs(),
           config.videoCaptureSource,
-          false,
+          config.videoCaptureSource === "screen" &&
+            config.audioRouting !== "mic-only",
         );
-      } catch (err: unknown) {
-        console.error("Video capture toggle failed:", err);
-        const errMsg = err instanceof Error ? err.message : String(err);
-        dispatch(setIsCapturingVideo(false));
-        alert(`Could not start video capture: ${errMsg}`);
       }
+    } catch (err: unknown) {
+      console.error("Video capture toggle failed:", err);
+      const errMsg = err instanceof Error ? err.message : String(err);
+      dispatch(setIsCapturingVideo(false));
+      alert(`Could not start video capture: ${errMsg}`);
+    } finally {
+      isTogglingVideoRef.current = false;
     }
   }, [
     activeSession,
+    config.audioRouting,
     config.enableVideoCapture,
     config.videoCaptureSource,
     dispatch,
