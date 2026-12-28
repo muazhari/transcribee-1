@@ -21,14 +21,11 @@ import LanguageHintsSelector, {
   SUPPORTED_LANGUAGES,
 } from "./molecules/LanguageHintsSelector";
 
-const AI_MODEL_OPTIONS = [
-  "gemini-4-neon",
-  "gemini-4-carbon",
-  "gemini-4-hydrogen",
-  "gemini-3.5-flash-lite",
-];
-
-const AI_THINKING_LEVEL_OPTIONS = ["low", "medium", "high"];
+import {
+  DEFAULT_GEMINI_THINKING_LEVEL,
+  GEMINI_MODEL_OPTIONS,
+  GEMINI_THINKING_LEVELS,
+} from "../lib/services/gemini";
 
 const STT_MODEL_OPTIONS = ["stt-rt-v6", "stt-rt-v5"];
 
@@ -182,7 +179,7 @@ export default function SettingsDrawer({
   const formValues = useMemo(
     () => ({
       ...config,
-      aiThinkingLevel: config.aiThinkingLevel ?? "low",
+      aiThinkingLevel: config.aiThinkingLevel ?? DEFAULT_GEMINI_THINKING_LEVEL,
     }),
     [config],
   );
@@ -305,7 +302,7 @@ export default function SettingsDrawer({
                 value={field.value}
                 onChange={field.onChange}
                 onBlur={field.onBlur}
-                options={AI_MODEL_OPTIONS}
+                options={GEMINI_MODEL_OPTIONS}
                 placeholder="Select or enter Gemini model"
                 error={fieldState.error?.message}
               />
@@ -322,7 +319,7 @@ export default function SettingsDrawer({
                 value={field.value}
                 onChange={field.onChange}
                 onBlur={field.onBlur}
-                options={AI_THINKING_LEVEL_OPTIONS}
+                options={GEMINI_THINKING_LEVELS}
                 placeholder="Select or enter thinking level"
                 error={fieldState.error?.message}
               />

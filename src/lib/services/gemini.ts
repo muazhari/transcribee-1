@@ -15,12 +15,20 @@ type ThinkingLevel = NonNullable<
 export const SYSTEM_PROMPT_PREFIX =
   "You are an AI Assistant answering queries based on the following real-time transcript:\n\n";
 
-export const tokenLimits: Record<string, number> = {
-  "gemini-4-neon": 1000000,
-  "gemini-4-carbon": 1000000,
-  "gemini-4-hydrogen": 1000000,
-  "gemini-3.5-flash-lite": 1000000,
+export const DEFAULT_GEMINI_MODEL = "gemini-helium";
+export const DEFAULT_GEMINI_THINKING_LEVEL = "low";
+
+export const GEMINI_MODELS: Record<string, number> = {
+  "gemini-4-neon": 1_000_000,
+  "gemini-4-carbon": 1_000_000,
+  "gemini-helium": 1_000_000,
+  "gemini-4-hydrogen": 1_000_000,
+  "gemini-3.5-flash-lite": 1_000_000,
 };
+
+export const GEMINI_MODEL_OPTIONS = Object.keys(GEMINI_MODELS);
+
+export const GEMINI_THINKING_LEVELS = ["low", "medium", "high"];
 
 export interface GeminiQueryConfig {
   apiKey: string;

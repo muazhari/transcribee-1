@@ -1,4 +1,8 @@
 import { createSlice, PayloadAction } from "@reduxjs/toolkit";
+import {
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_GEMINI_THINKING_LEVEL,
+} from "../../services/gemini";
 
 export interface ConfigState {
   sonioxApiKey: string;
@@ -21,8 +25,8 @@ export interface ConfigState {
 export const initialConfigState: ConfigState = {
   sonioxApiKey: "",
   googleApiKey: "",
-  aiModel: "gemini-4-hydrogen",
-  aiThinkingLevel: "low",
+  aiModel: DEFAULT_GEMINI_MODEL,
+  aiThinkingLevel: DEFAULT_GEMINI_THINKING_LEVEL,
   transcriptionModel: "stt-rt-v6",
   languageHints: ["en", "id"],
   enableEndpointDetection: true,

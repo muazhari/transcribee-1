@@ -42,3 +42,13 @@ next-env.d.ts
 
 # test
 test-results
+
+# agents
+.agents
+
+# IDEs
+.vscode
+.idea
+
+# graphify
+graphify-out

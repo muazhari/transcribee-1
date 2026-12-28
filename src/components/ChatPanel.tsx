@@ -4,8 +4,10 @@ import React, { useState, useRef, useEffect, useMemo } from "react";
 import { useAppDispatch, useAppSelector } from "../lib/store/storeHooks";
 import {
   askGeminiStream,
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_GEMINI_THINKING_LEVEL,
+  GEMINI_MODELS,
   SYSTEM_PROMPT_PREFIX,
-  tokenLimits,
 } from "../lib/services/gemini";
 import { db, Transcript } from "../lib/services/db";
 import {
@@ -116,7 +118,8 @@ export default function ChatPanel() {
     [chatHistory],
   );
 
-  const tokenLimit = tokenLimits[config.aiModel] ?? 1000000;
+  const tokenLimit =
+    GEMINI_MODELS[config.aiModel] ?? GEMINI_MODELS[DEFAULT_GEMINI_MODEL];
   const totalChars =
     SYSTEM_PROMPT_PREFIX.length +
     transcriptsCharLength +
@@ -189,7 +192,7 @@ export default function ChatPanel() {
         {
           apiKey: config.googleApiKey,
           model: config.aiModel,
-          thinkingLevel: config.aiThinkingLevel ?? "low",
+          thinkingLevel: config.aiThinkingLevel ?? DEFAULT_GEMINI_THINKING_LEVEL,
           context: contextText,
           chatHistory: fitted.chatHistory,
           question: queryText,

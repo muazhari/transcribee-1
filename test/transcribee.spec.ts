@@ -22,7 +22,7 @@ test.describe("Transcribee Core E2E Suite", () => {
       .fill("test-gemini-key-xyz");
 
     await expect(page.locator('input[name="aiModel"]')).toHaveValue(
-      "gemini-4-hydrogen",
+      "gemini-helium",
     );
     await expect(page.locator('input[name="aiThinkingLevel"]')).toHaveValue(
       "low",

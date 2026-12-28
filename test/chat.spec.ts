@@ -84,7 +84,7 @@ test.describe("AI Chat Assistant & Context Token Guardrails Suite", () => {
     await setupMockEnvironment(page, { seedConfig: true });
     await page.goto("/");
 
-    // 3,500,000 chars -> ~875,000 tokens (87.5% of 1,000,000 token limit for gemini-4-hydrogen)
+    // 3,500,000 chars -> ~875,000 tokens (87.5% of 1,000,000 token limit for gemini-helium)
     await seedDatabase(page, {
       sessions: [
         {

@@ -112,7 +112,7 @@ export async function setupMockEnvironment(
         const defaultConfig = {
           sonioxApiKey: "test-soniox-key-xyz",
           googleApiKey: "test-gemini-key-xyz",
-          aiModel: "gemini-4-hydrogen",
+          aiModel: "gemini-helium",
           aiThinkingLevel: "low",
           transcriptionModel: "stt-rt-v6",
           languageHints: ["en", "id"],
