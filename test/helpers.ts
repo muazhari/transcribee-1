@@ -28,7 +28,8 @@ export interface MockConfigOverrides {
   translationLanguageA?: string;
   translationLanguageB?: string;
   enableKeepAwake?: boolean;
-  enableScreenVideo?: boolean;
+  enableVideoCapture?: boolean;
+  videoCaptureSource?: "screen" | "camera";
 }
 
 export interface SetupMockOptions {
@@ -102,6 +103,7 @@ export async function setupMockEnvironment(
       (window as any).__playedAudioBuffers = [];
       (window as any).__geminiRequests = [];
       (window as any).__userMediaCalls = 0;
+      (window as any).__cameraMediaCalls = 0;
       (window as any).__displayMediaCalls = 0;
       (window as any).__wakeLockRequested = 0;
       (window as any).__wakeLockReleased = 0;
@@ -126,7 +128,8 @@ export async function setupMockEnvironment(
           translationLanguageA: "en",
           translationLanguageB: "id",
           enableKeepAwake: true,
-          enableScreenVideo: false,
+          enableVideoCapture: false,
+          videoCaptureSource: "screen",
           ...(typeof seedCfg === "object" ? seedCfg : {}),
         };
         window.localStorage.setItem(
@@ -351,7 +354,59 @@ export async function setupMockEnvironment(
         { kind: "audioinput", deviceId: "default", label: "Mock Mic" },
         { kind: "audiooutput", deviceId: "default", label: "Mock Speaker" },
       ];
-      (window.navigator.mediaDevices as any).getUserMedia = async () => {
+      const createCanvasVideoTrack = (label: string, color: string, globalDrawName: string) => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 320;
+        canvas.height = 180;
+        const draw = (text: string, bg = color) => {
+          const ctx = canvas.getContext("2d");
+          if (!ctx) return;
+          ctx.fillStyle = bg;
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.fillStyle = "#ffffff";
+          ctx.font = "bold 20px sans-serif";
+          ctx.fillText(text, 20, 96);
+        };
+        draw(label, color);
+        (window as any)[globalDrawName] = draw;
+
+        const canvasStream =
+          typeof canvas.captureStream === "function"
+            ? canvas.captureStream(10)
+            : null;
+        const videoTrack: any =
+          canvasStream?.getVideoTracks()[0] ?? createMockTrack();
+        const redrawTimer = setInterval(() => {
+          if (videoTrack.readyState === "ended") {
+            clearInterval(redrawTimer);
+            return;
+          }
+          const ctx = canvas.getContext("2d");
+          if (ctx) {
+            ctx.fillStyle = "rgba(255,255,255,0.01)";
+            ctx.fillRect(0, 0, 1, 1);
+          }
+        }, 200);
+        return videoTrack;
+      };
+
+      (window.navigator.mediaDevices as any).getUserMedia = async (
+        constraints?: MediaStreamConstraints,
+      ) => {
+        if (constraints?.video) {
+          (window as any).__cameraMediaCalls++;
+          const videoTrack = createCanvasVideoTrack(
+            "Camera 1: Presenter",
+            "#0f766e",
+            "__drawMockCamera",
+          );
+          (window as any).__lastCameraTrack = videoTrack;
+          return {
+            getTracks: () => [videoTrack],
+            getAudioTracks: () => [],
+            getVideoTracks: () => [videoTrack],
+          };
+        }
         (window as any).__userMediaCalls++;
         const track = createMockTrack();
         (window as any).__lastMicTrack = track;
@@ -371,41 +426,11 @@ export async function setupMockEnvironment(
         (window.navigator.mediaDevices as any).getDisplayMedia = async () => {
           (window as any).__displayMediaCalls++;
           const audioTrack = createMockTrack();
-
-          // Real canvas-backed video track so MediaRecorder and keyframe JPEG capture run natively
-          const canvas = document.createElement("canvas");
-          canvas.width = 320;
-          canvas.height = 180;
-          const drawMockScreen = (label: string, color = "#3b82f6") => {
-            const ctx = canvas.getContext("2d");
-            if (!ctx) return;
-            ctx.fillStyle = color;
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
-            ctx.fillStyle = "#ffffff";
-            ctx.font = "bold 20px sans-serif";
-            ctx.fillText(label, 20, 96);
-          };
-          drawMockScreen("Screen 1: Overview", "#4c1d95");
-          (window as any).__drawMockScreen = drawMockScreen;
-
-          const canvasStream =
-            typeof canvas.captureStream === "function"
-              ? canvas.captureStream(10)
-              : null;
-          const videoTrack: any =
-            canvasStream?.getVideoTracks()[0] ?? createMockTrack();
-          // Keep periodic frame updates flowing for MediaRecorder in headless Chromium
-          const redrawTimer = setInterval(() => {
-            if (videoTrack.readyState === "ended") {
-              clearInterval(redrawTimer);
-              return;
-            }
-            const ctx = canvas.getContext("2d");
-            if (ctx) {
-              ctx.fillStyle = "rgba(255,255,255,0.01)";
-              ctx.fillRect(0, 0, 1, 1);
-            }
-          }, 200);
+          const videoTrack = createCanvasVideoTrack(
+            "Screen 1: Overview",
+            "#4c1d95",
+            "__drawMockScreen",
+          );
           (window as any).__lastSpeakerTrack = audioTrack;
           (window as any).__lastVideoTrack = videoTrack;
           return noDisplayAudio

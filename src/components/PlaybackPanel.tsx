@@ -1,22 +1,20 @@
 "use client";
 
-import React, { useRef, useEffect, useState, useMemo } from "react";
+import React, { useRef, useEffect, useState, useMemo, useCallback } from "react";
 import { useAppSelector } from "../lib/store/storeHooks";
 import { VideoFrame } from "../lib/services/db";
 import { AudioCaptureManager } from "../lib/services/audioCapture";
 import {
   CompiledVideoSegment,
   findNearestFrame,
-  ScreenVideoManager,
-} from "../lib/services/screenVideo";
-import {
-  formatMsToTime,
-  getDefaultSessionTitle,
-} from "../lib/utils/transcriptUtils";
+  VideoCaptureManager,
+  VideoTimeRange,
+} from "../lib/services/videoCapture";
+import { formatMsToTime } from "../lib/utils/transcriptUtils";
 
 import PlaybackControls from "./molecules/PlaybackControls";
 import TranscriptBlock from "./molecules/TranscriptBlock";
-import ScreenFrameStrip from "./molecules/ScreenFrameStrip";
+import VideoFrameStrip from "./molecules/VideoFrameStrip";
 import FrameLightboxModal from "./molecules/FrameLightboxModal";
 
 interface PlaybackPanelProps {
@@ -29,7 +27,7 @@ interface VideoSegmentWithUrl extends CompiledVideoSegment {
   url: string;
 }
 
-type VideoViewMode = "compact" | "theater" | "hidden";
+const SPEED_RATES = [0.5, 1.0, 1.25, 1.5, 2.0] as const;
 
 export default function PlaybackPanel({
   initialSeekMs = null,
@@ -40,6 +38,9 @@ export default function PlaybackPanel({
     (state) => state.persistence.activeSession,
   );
   const videoFrames = useAppSelector((state) => state.persistence.videoFrames);
+  const storeVideoRanges = useAppSelector(
+    (state) => state.persistence.videoRanges,
+  );
   const transcripts = useAppSelector(
     (state) => state.transcription.transcripts,
   );
@@ -47,10 +48,10 @@ export default function PlaybackPanel({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const videoContainerRef = useRef<HTMLDivElement | null>(null);
-  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
   const videoUrlsRef = useRef<string[]>([]);
   const pendingSeekRef = useRef<number | null>(null);
+  const fsHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [videoSegments, setVideoSegments] = useState<VideoSegmentWithUrl[]>([]);
@@ -61,8 +62,10 @@ export default function PlaybackPanel({
   const [playbackRate, setPlaybackRate] = useState(1);
   const [volume, setVolume] = useState(1);
   const [isMuted, setIsMuted] = useState(false);
-  const [videoViewMode, setVideoViewMode] = useState<VideoViewMode>("compact");
+  const [showVideo, setShowVideo] = useState(true);
   const [showCaptions, setShowCaptions] = useState(true);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showFsControls, setShowFsControls] = useState(true);
   const [lightboxFrame, setLightboxFrame] = useState<VideoFrame | null>(null);
 
   const hasAudio = Boolean(audioUrl);
@@ -71,14 +74,29 @@ export default function PlaybackPanel({
 
   const timeMs = currentTime * 1000;
 
+  const effectiveVideoRanges = useMemo<VideoTimeRange[]>(() => {
+    if (videoSegments.length > 0) {
+      return videoSegments.map((s) => ({
+        startTimestamp: s.startTimestamp,
+        endTimestamp: s.endTimestamp,
+      }));
+    }
+    return storeVideoRanges;
+  }, [videoSegments, storeVideoRanges]);
+
   const activeTranscript = transcripts.find(
     (t) => timeMs >= t.startTimestamp && timeMs <= t.endTimestamp,
   );
   const activeTranscriptId = activeTranscript ? activeTranscript.id : null;
 
   const activeFrame = useMemo(
-    () => (videoFrames.length > 0 ? findNearestFrame(videoFrames, timeMs) : undefined),
-    [videoFrames, timeMs],
+    () =>
+      videoFrames.length > 0
+        ? findNearestFrame(videoFrames, timeMs, {
+            videoRanges: effectiveVideoRanges,
+          })
+        : undefined,
+    [videoFrames, timeMs, effectiveVideoRanges],
   );
 
   const activeSegmentIndex = useMemo(() => {
@@ -108,6 +126,38 @@ export default function PlaybackPanel({
     }
   }, [initialSeekMs]);
 
+  // Track fullscreen state for videoContainerRef
+  useEffect(() => {
+    const handleFsChange = () => {
+      const active = document.fullscreenElement === videoContainerRef.current;
+      setIsFullscreen(active);
+      setShowFsControls(true);
+    };
+    document.addEventListener("fullscreenchange", handleFsChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", handleFsChange);
+      if (fsHideTimerRef.current) clearTimeout(fsHideTimerRef.current);
+    };
+  }, []);
+
+  const revealFsControls = useCallback(() => {
+    setShowFsControls(true);
+    if (fsHideTimerRef.current) clearTimeout(fsHideTimerRef.current);
+    if (isPlaying && isFullscreen) {
+      fsHideTimerRef.current = setTimeout(() => {
+        setShowFsControls(false);
+      }, 3000);
+    }
+  }, [isPlaying, isFullscreen]);
+
+  // Always reveal fullscreen controls when paused
+  useEffect(() => {
+    if (!isFullscreen || !isPlaying) {
+      if (fsHideTimerRef.current) clearTimeout(fsHideTimerRef.current);
+      Promise.resolve().then(() => setShowFsControls(true));
+    }
+  }, [isFullscreen, isPlaying]);
+
   // Compile WAV URL & Video segment URLs when activeSessionId changes
   useEffect(() => {
     let active = true;
@@ -135,7 +185,7 @@ export default function PlaybackPanel({
       try {
         const [url, segments] = await Promise.all([
           AudioCaptureManager.getSessionAudioWavUrl(activeSessionId),
-          ScreenVideoManager.getSessionVideoSegments(activeSessionId),
+          VideoCaptureManager.getSessionVideoSegments(activeSessionId),
         ]);
         const withUrls: VideoSegmentWithUrl[] = segments.map((seg) => ({
           ...seg,
@@ -170,41 +220,49 @@ export default function PlaybackPanel({
     };
   }, [activeSessionId]);
 
-  const applySeek = (seconds: number, autoPlay = false) => {
-    const safeSec = Math.max(0, seconds);
-    setCurrentTime(safeSec);
+  const applySeek = useCallback(
+    (seconds: number, autoPlay = false) => {
+      const safeSec = Math.max(0, seconds);
+      setCurrentTime(safeSec);
 
-    const audio = audioRef.current;
-    const video = videoRef.current;
+      const audio = audioRef.current;
+      const video = videoRef.current;
 
-    if (hasAudio && audio) {
-      audio.currentTime = safeSec;
-      if (video && activeSegment) {
-        const localTime = Math.max(
-          0,
-          safeSec - activeSegment.startTimestamp / 1000,
-        );
-        video.currentTime = localTime;
+      if (hasAudio && audio) {
+        audio.currentTime = safeSec;
+        if (video && activeSegment) {
+          const localTime = Math.max(
+            0,
+            safeSec - activeSegment.startTimestamp / 1000,
+          );
+          video.currentTime = localTime;
+        }
+        if (autoPlay && audio.paused) {
+          audio.play().catch((err) => console.error("Playback failed:", err));
+        }
+      } else if (video) {
+        const targetSeg =
+          videoSegments.find(
+            (s) =>
+              safeSec * 1000 >= s.startTimestamp &&
+              safeSec * 1000 <= s.endTimestamp,
+          ) ?? videoSegments[0];
+        if (targetSeg) {
+          const localTime = Math.max(
+            0,
+            safeSec - targetSeg.startTimestamp / 1000,
+          );
+          video.currentTime = localTime;
+        }
+        if (autoPlay && video.paused) {
+          video
+            .play()
+            .catch((err) => console.error("Video playback failed:", err));
+        }
       }
-      if (autoPlay && audio.paused) {
-        audio.play().catch((err) => console.error("Playback failed:", err));
-      }
-    } else if (video) {
-      const targetSeg =
-        videoSegments.find(
-          (s) =>
-            safeSec * 1000 >= s.startTimestamp &&
-            safeSec * 1000 <= s.endTimestamp,
-        ) ?? videoSegments[0];
-      if (targetSeg) {
-        const localTime = Math.max(0, safeSec - targetSeg.startTimestamp / 1000);
-        video.currentTime = localTime;
-      }
-      if (autoPlay && video.paused) {
-        video.play().catch((err) => console.error("Video playback failed:", err));
-      }
-    }
-  };
+    },
+    [hasAudio, activeSegment, videoSegments],
+  );
 
   // Sync playbackRate to audio & video elements
   useEffect(() => {
@@ -261,30 +319,19 @@ export default function PlaybackPanel({
     }
   };
 
-  // Scroll active transcript segment to the top of the container
+  // Gently scroll active transcript segment into view only during active playback
   useEffect(() => {
-    if (activeTranscriptId && scrollContainerRef.current) {
+    if (isPlaying && activeTranscriptId && !isFullscreen) {
       const card = document.getElementById(
         `transcript-card-${activeTranscriptId}`,
       );
       if (card) {
-        const container = scrollContainerRef.current;
-        const rootFontSize =
-          typeof window !== "undefined"
-            ? parseFloat(getComputedStyle(document.documentElement).fontSize) ||
-              16
-            : 16;
-        const offset = 0.75 * rootFontSize;
-        const targetScrollTop = card.offsetTop - offset;
-        container.scrollTo({
-          top: Math.max(0, targetScrollTop),
-          behavior: "smooth",
-        });
+        card.scrollIntoView({ block: "nearest", behavior: "smooth" });
       }
     }
-  }, [activeTranscriptId]);
+  }, [isPlaying, activeTranscriptId, isFullscreen]);
 
-  const handlePlayPause = () => {
+  const handlePlayPause = useCallback(() => {
     const master = hasAudio ? audioRef.current : videoRef.current;
     if (!master) return;
     if (isPlaying) {
@@ -292,7 +339,7 @@ export default function PlaybackPanel({
     } else {
       master.play().catch((err) => console.error("Playback failed:", err));
     }
-  };
+  }, [hasAudio, isPlaying]);
 
   const handleStop = () => {
     if (audioRef.current) {
@@ -307,13 +354,43 @@ export default function PlaybackPanel({
     setCurrentTime(0);
   };
 
-  const handleSkip = (seconds: number) => {
-    const target = Math.max(
-      0,
-      Math.min(duration || currentTime + Math.max(0, seconds), currentTime + seconds),
-    );
-    applySeek(target, false);
-  };
+  const handleSkip = useCallback(
+    (seconds: number) => {
+      const target = Math.max(
+        0,
+        Math.min(
+          duration || currentTime + Math.max(0, seconds),
+          currentTime + seconds,
+        ),
+      );
+      applySeek(target, false);
+    },
+    [duration, currentTime, applySeek],
+  );
+
+  // Fullscreen keyboard shortcuts (Space, ArrowLeft, ArrowRight)
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "BUTTON" || tag === "TEXTAREA") return;
+      if (e.code === "Space") {
+        e.preventDefault();
+        handlePlayPause();
+        revealFsControls();
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        handleSkip(-5);
+        revealFsControls();
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        handleSkip(5);
+        revealFsControls();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isFullscreen, handlePlayPause, handleSkip, revealFsControls]);
 
   const handleTimelineChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     applySeek(parseFloat(e.target.value), false);
@@ -351,17 +428,6 @@ export default function PlaybackPanel({
     }
   };
 
-  const handleQuickExportVideo = async () => {
-    if (!activeSession) return;
-    const defaultTitle = getDefaultSessionTitle(activeSession.createdAt);
-    const baseFilename =
-      (activeSession.title || defaultTitle)
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-|-$/g, "") || "session";
-    await ScreenVideoManager.exportSessionVideos(activeSession.id, baseFilename);
-  };
-
   if (!activeSession) {
     return (
       <div className="flex-1 h-full flex flex-col bg-neutral-900 text-white justify-center items-center p-8 text-neutral-500">
@@ -376,9 +442,11 @@ export default function PlaybackPanel({
 
   const canPip =
     typeof document !== "undefined" && Boolean(document.pictureInPictureEnabled);
+  const formatTime = (secs: number) =>
+    formatMsToTime(isNaN(secs) ? 0 : Math.round(secs * 1000));
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col bg-neutral-900 text-white min-w-0 overflow-hidden">
+    <div className="flex-1 min-h-0 flex flex-col bg-neutral-900 text-white min-w-0 overflow-y-auto">
       {/* Hidden Audio Primitive (Master Clock when present) */}
       {audioUrl && (
         <audio
@@ -394,7 +462,7 @@ export default function PlaybackPanel({
         />
       )}
 
-      {/* Synchronized Screen Video Stage */}
+      {/* Synchronized Video Stage */}
       {hasVideo && (
         <div className="px-4 sm:px-6 pt-3 shrink-0">
           <div className="bg-neutral-950/90 border border-white/10 rounded-2xl overflow-hidden shadow-xl">
@@ -402,7 +470,7 @@ export default function PlaybackPanel({
             <div className="px-3 sm:px-4 py-2 border-b border-white/10 flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2 min-w-0">
                 <span className="text-xs font-bold text-neutral-200 whitespace-nowrap">
-                  🎬 Screen Recording
+                  🎬 Video
                 </span>
                 {videoSegments.length > 1 && activeSegmentIndex !== -1 && (
                   <span className="text-[0.625rem] px-1.5 py-0.5 rounded bg-neutral-800 text-neutral-400 font-mono">
@@ -412,21 +480,35 @@ export default function PlaybackPanel({
               </div>
 
               <div className="flex items-center gap-1.5 flex-wrap">
-                <div className="flex bg-neutral-900 border border-white/5 p-0.5 rounded-lg">
-                  {(["compact", "theater", "hidden"] as const).map((mode) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      onClick={() => setVideoViewMode(mode)}
-                      className={`px-2 py-0.5 rounded text-[0.625rem] font-bold capitalize transition-colors cursor-pointer ${
-                        videoViewMode === mode
-                          ? "bg-violet-600 text-white"
-                          : "text-neutral-400 hover:text-white"
-                      }`}
-                    >
-                      {mode}
-                    </button>
-                  ))}
+                <div
+                  role="group"
+                  aria-label="Video visibility"
+                  className="flex bg-neutral-900 border border-white/5 p-0.5 rounded-lg"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={showVideo}
+                    onClick={() => setShowVideo(true)}
+                    className={`px-2.5 py-0.5 rounded text-[0.625rem] font-bold transition-colors cursor-pointer ${
+                      showVideo
+                        ? "bg-violet-600 text-white"
+                        : "text-neutral-400 hover:text-white"
+                    }`}
+                  >
+                    Show
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={!showVideo}
+                    onClick={() => setShowVideo(false)}
+                    className={`px-2.5 py-0.5 rounded text-[0.625rem] font-bold transition-colors cursor-pointer ${
+                      !showVideo
+                        ? "bg-violet-600 text-white"
+                        : "text-neutral-400 hover:text-white"
+                    }`}
+                  >
+                    Hide
+                  </button>
                 </div>
                 <button
                   type="button"
@@ -440,7 +522,7 @@ export default function PlaybackPanel({
                 >
                   CC
                 </button>
-                {canPip && videoViewMode !== "hidden" && (
+                {canPip && showVideo && (
                   <button
                     type="button"
                     onClick={handleTogglePip}
@@ -450,7 +532,7 @@ export default function PlaybackPanel({
                     PiP
                   </button>
                 )}
-                {videoViewMode !== "hidden" && (
+                {showVideo && (
                   <button
                     type="button"
                     onClick={handleToggleFullscreen}
@@ -460,24 +542,18 @@ export default function PlaybackPanel({
                     ⛶
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={handleQuickExportVideo}
-                  title="Export screen video (.webm)"
-                  className="px-2 py-1 rounded-lg text-[0.625rem] font-bold bg-neutral-900 border border-white/10 text-neutral-300 hover:text-violet-200 cursor-pointer"
-                >
-                  📥 .webm
-                </button>
               </div>
             </div>
 
-            {videoViewMode !== "hidden" && (
+            {showVideo && (
               <div
                 ref={videoContainerRef}
-                className={`relative w-full bg-black flex items-center justify-center overflow-hidden ${
-                  videoViewMode === "theater"
-                    ? "max-h-[48vh] aspect-video mx-auto"
-                    : "max-h-56 sm:max-h-64 aspect-video mx-auto"
+                onMouseMove={isFullscreen ? revealFsControls : undefined}
+                onFocusCapture={isFullscreen ? revealFsControls : undefined}
+                className={`relative bg-black flex items-center justify-center overflow-hidden ${
+                  isFullscreen
+                    ? "w-full h-full max-h-none aspect-auto"
+                    : "w-full max-h-[42vh] aspect-video mx-auto"
                 }`}
               >
                 {activeSegment ? (
@@ -486,6 +562,7 @@ export default function PlaybackPanel({
                     src={activeSegment.url}
                     muted={hasAudio ? true : isMuted}
                     playsInline
+                    onClick={isFullscreen ? handlePlayPause : undefined}
                     onPlay={() => {
                       if (!hasAudio) setIsPlaying(true);
                     }}
@@ -518,12 +595,12 @@ export default function PlaybackPanel({
                         e.currentTarget.playbackRate = playbackRate;
                       }
                     }}
-                    className="w-full h-full object-contain"
+                    className={`w-full h-full object-contain ${isFullscreen ? "cursor-pointer" : ""}`}
                   />
                 ) : (
                   <div className="flex flex-col items-center justify-center gap-2 p-6 text-center text-neutral-400">
                     <span className="text-sm font-medium">
-                      No screen video at {formatMsToTime(timeMs)}
+                      No video at {formatMsToTime(timeMs)}
                     </span>
                     {nearestVideoSegment && (
                       <button
@@ -544,12 +621,152 @@ export default function PlaybackPanel({
                 )}
 
                 {showCaptions && activeTranscript && activeSegment && (
-                  <div className="pointer-events-none absolute bottom-3 inset-x-4 flex justify-center">
+                  <div
+                    className={`pointer-events-none absolute inset-x-4 flex justify-center transition-all ${
+                      isFullscreen ? "bottom-24" : "bottom-3"
+                    }`}
+                  >
                     <div className="max-w-[90%] px-3 py-1.5 rounded-lg bg-black/80 text-white text-xs sm:text-sm font-medium text-center shadow-lg">
                       <span className="text-violet-300 font-bold mr-1.5">
                         S{activeTranscript.speakerId}:
                       </span>
                       <span>{activeTranscript.text}</span>
+                    </div>
+                  </div>
+                )}
+
+                {/* Fullscreen Playback Controls Overlay */}
+                {isFullscreen && (
+                  <div
+                    aria-label="Fullscreen playback controls"
+                    className={`absolute inset-x-0 bottom-0 px-5 pt-10 pb-4 bg-gradient-to-t from-black/90 via-black/60 to-transparent flex flex-col gap-2.5 transition-opacity duration-200 ${
+                      showFsControls
+                        ? "opacity-100"
+                        : "opacity-0 pointer-events-none"
+                    }`}
+                  >
+                    {/* Timeline */}
+                    <div className="flex items-center gap-3">
+                      <span className="text-xs font-mono text-neutral-200 w-11 text-right">
+                        {formatTime(currentTime)}
+                      </span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={duration || 100}
+                        step={0.1}
+                        value={currentTime}
+                        onChange={handleTimelineChange}
+                        aria-label="Fullscreen playback timeline"
+                        className="flex-1 h-1.5 bg-white/25 rounded-lg appearance-none cursor-pointer accent-violet-500 focus:outline-none"
+                      />
+                      <span className="text-xs font-mono text-neutral-200 w-11 text-left">
+                        {formatTime(duration)}
+                      </span>
+                    </div>
+
+                    {/* Buttons Row */}
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleSkip(-5)}
+                          title="Rewind 5s"
+                          className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs cursor-pointer"
+                        >
+                          ⏪
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handlePlayPause}
+                          title={isPlaying ? "Pause" : "Play"}
+                          className="w-9 h-9 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-sm flex items-center justify-center cursor-pointer"
+                        >
+                          {isPlaying ? "⏸️" : "▶️"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleStop}
+                          title="Stop & Reset"
+                          className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs cursor-pointer"
+                        >
+                          ⏹️
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSkip(5)}
+                          title="Forward 5s"
+                          className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs cursor-pointer"
+                        >
+                          ⏩
+                        </button>
+                        <div className="flex items-center gap-2 ml-2">
+                          <button
+                            type="button"
+                            onClick={() => setIsMuted(!isMuted)}
+                            title={isMuted ? "Unmute" : "Mute"}
+                            className="px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs cursor-pointer"
+                          >
+                            {isMuted || volume === 0
+                              ? "🔇"
+                              : volume < 0.5
+                                ? "🔉"
+                                : "🔊"}
+                          </button>
+                          <input
+                            type="range"
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            value={isMuted ? 0 : volume}
+                            onChange={(e) => {
+                              setVolume(parseFloat(e.target.value));
+                              setIsMuted(false);
+                            }}
+                            aria-label="Fullscreen volume slider"
+                            className="w-20 h-1 bg-white/25 rounded-lg appearance-none cursor-pointer accent-violet-500"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <div className="flex bg-black/50 border border-white/15 p-0.5 rounded-lg">
+                          {SPEED_RATES.map((rate) => (
+                            <button
+                              key={rate}
+                              type="button"
+                              onClick={() => setPlaybackRate(rate)}
+                              className={`px-2 py-1 rounded text-[0.625rem] font-bold cursor-pointer ${
+                                playbackRate === rate
+                                  ? "bg-violet-600 text-white"
+                                  : "text-neutral-300 hover:text-white"
+                              }`}
+                            >
+                              {rate}x
+                            </button>
+                          ))}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setShowCaptions((prev) => !prev)}
+                          aria-pressed={showCaptions}
+                          className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+                            showCaptions
+                              ? "bg-violet-600/40 border-violet-400/60 text-white"
+                              : "bg-white/10 border-white/15 text-neutral-300 hover:text-white"
+                          }`}
+                        >
+                          CC
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleToggleFullscreen}
+                          title="Exit Fullscreen"
+                          className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold cursor-pointer"
+                        >
+                          ✕ Exit
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}
@@ -560,7 +777,7 @@ export default function PlaybackPanel({
       )}
 
       {/* Main Control Panel Card */}
-      <div className="px-4 sm:px-6 py-3 sm:py-4 shrink-0">
+      <div className="px-4 sm:px-6 py-3 shrink-0">
         <PlaybackControls
           isPlaying={isPlaying}
           currentTime={currentTime}
@@ -583,21 +800,18 @@ export default function PlaybackPanel({
         />
       </div>
 
-      {/* Screen Moments Timeline Strip */}
-      <ScreenFrameStrip
+      {/* Video Moments Timeline Strip */}
+      <VideoFrameStrip
         frames={videoFrames}
         activeFrameId={activeFrame?.id ?? null}
         onSelectFrame={(frame) => applySeek(frame.timestamp / 1000, false)}
         onInspectFrame={setLightboxFrame}
       />
 
-      {/* Scrollable Transcript List */}
-      <div
-        ref={scrollContainerRef}
-        className="flex-1 overflow-y-auto px-6 pt-2 pb-[60vh] flex flex-col gap-4 relative"
-      >
+      {/* Transcript List (scrolls naturally with the panel so all segments stay reachable) */}
+      <div className="px-4 sm:px-6 pt-3 pb-16 flex flex-col gap-3">
         {transcripts.length === 0 ? (
-          <div className="flex-1 flex flex-col items-center justify-center text-neutral-500 text-center py-16">
+          <div className="flex flex-col items-center justify-center text-neutral-500 text-center py-12">
             <span className="text-2xl mb-2">💬</span>
             <p className="text-sm max-w-xs">
               No transcripts available for this session.
@@ -612,7 +826,10 @@ export default function PlaybackPanel({
               onSeekToTimestamp={handleTranscriptClick}
               nearestFrame={
                 videoFrames.length > 0
-                  ? findNearestFrame(videoFrames, transcript.startTimestamp)
+                  ? findNearestFrame(videoFrames, transcript.startTimestamp, {
+                      endTimestampMs: transcript.endTimestamp,
+                      videoRanges: effectiveVideoRanges,
+                    })
                   : undefined
               }
               onInspectFrame={setLightboxFrame}

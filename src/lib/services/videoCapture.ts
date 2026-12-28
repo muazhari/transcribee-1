@@ -1,8 +1,15 @@
-import { db, VideoChunk, VideoFrame } from "./db";
+import { db, Transcript, VideoChunk, VideoFrame } from "./db";
 import { triggerBlobDownload } from "../utils/exportUtils";
 
 export const TOKENS_PER_VIDEO_FRAME = 258;
 export const MAX_CHAT_VIDEO_FRAMES = 16;
+
+export type VideoCaptureSource = "screen" | "camera";
+
+export interface VideoTimeRange {
+  startTimestamp: number;
+  endTimestamp: number;
+}
 
 const MIME_CANDIDATES = [
   "video/webm;codecs=vp9,opus",
@@ -29,6 +36,30 @@ export interface CompiledVideoSegment {
   endTimestamp: number;
   mimeType: string;
   blob: Blob;
+}
+
+export function getVideoTimeRanges(chunks: VideoChunk[]): VideoTimeRange[] {
+  if (chunks.length === 0) return [];
+  const ranges = new Map<string, VideoTimeRange>();
+  for (const chunk of chunks) {
+    const existing = ranges.get(chunk.segmentId);
+    if (!existing) {
+      ranges.set(chunk.segmentId, {
+        startTimestamp: chunk.startTimestamp,
+        endTimestamp: chunk.endTimestamp,
+      });
+    } else {
+      if (chunk.startTimestamp < existing.startTimestamp) {
+        existing.startTimestamp = chunk.startTimestamp;
+      }
+      if (chunk.endTimestamp > existing.endTimestamp) {
+        existing.endTimestamp = chunk.endTimestamp;
+      }
+    }
+  }
+  return Array.from(ranges.values()).sort(
+    (a, b) => a.startTimestamp - b.startTimestamp,
+  );
 }
 
 export function compileVideoSegments(
@@ -125,13 +156,58 @@ export function selectContextFrames(
   return Array.from(picked.values()).sort((a, b) => a.timestamp - b.timestamp);
 }
 
+export interface FindNearestFrameOptions {
+  endTimestampMs?: number;
+  maxLookaheadMs?: number;
+  videoRanges?: VideoTimeRange[];
+}
+
 // Latest frame at or before timestampMs + maxLookaheadMs (or earliest frame if within lookahead).
+// When videoRanges is provided, returns undefined if [timestampMs, endTimestampMs] does not overlap any range.
 export function findNearestFrame(
   frames: VideoFrame[],
   timestampMs: number,
-  maxLookaheadMs: number = 1500,
+  options?: number | FindNearestFrameOptions,
 ): VideoFrame | undefined {
   if (frames.length === 0) return undefined;
+
+  const opts: FindNearestFrameOptions =
+    typeof options === "number"
+      ? { maxLookaheadMs: options }
+      : (options ?? {});
+  const maxLookaheadMs = opts.maxLookaheadMs ?? 1500;
+  const endMs = opts.endTimestampMs ?? timestampMs;
+
+  if (opts.videoRanges !== undefined) {
+    if (opts.videoRanges.length === 0) return undefined;
+    const range = opts.videoRanges.find(
+      (r) => endMs >= r.startTimestamp && timestampMs <= r.endTimestamp,
+    );
+    if (!range) return undefined;
+
+    const inRange = frames
+      .filter(
+        (f) =>
+          f.timestamp >= range.startTimestamp - maxLookaheadMs &&
+          f.timestamp <= range.endTimestamp + maxLookaheadMs,
+      )
+      .sort((a, b) => a.timestamp - b.timestamp);
+    if (inRange.length === 0) return undefined;
+
+    let candidate: VideoFrame | undefined;
+    for (const frame of inRange) {
+      if (frame.timestamp <= endMs + maxLookaheadMs) {
+        candidate = frame;
+      } else {
+        break;
+      }
+    }
+    if (!candidate && inRange[0].timestamp - endMs <= maxLookaheadMs) {
+      return inRange[0];
+    }
+    return candidate;
+  }
+
   const sorted = [...frames].sort((a, b) => a.timestamp - b.timestamp);
   let candidate: VideoFrame | undefined;
   for (const frame of sorted) {
@@ -147,8 +223,331 @@ export function findNearestFrame(
   return candidate;
 }
 
-export interface StartScreenVideoOptions {
+export interface ExportVideoOptions {
+  withSubtitles?: boolean;
+  transcripts?: Transcript[];
+  onProgress?: (percent: number) => void;
+  signal?: AbortSignal;
+}
+
+function wrapTextLines(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+): string[] {
+  const words = text.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+  const lines: string[] = [];
+  let current = words[0];
+  for (let i = 1; i < words.length; i++) {
+    const candidate = `${current} ${words[i]}`;
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      current = candidate;
+    } else {
+      lines.push(current);
+      current = words[i];
+    }
+  }
+  lines.push(current);
+  return lines;
+}
+
+function drawSubtitleOverlay(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  transcript: Transcript,
+) {
+  const fontSize = Math.max(12, Math.round(height * 0.036));
+  const lineHeight = Math.round(fontSize * 1.35);
+  const paddingX = Math.round(fontSize * 0.9);
+  const paddingY = Math.round(fontSize * 0.45);
+  const maxTextWidth = Math.max(80, width * 0.84 - paddingX * 2);
+
+  ctx.save();
+  ctx.font = `600 ${fontSize}px system-ui, -apple-system, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "top";
+
+  const mainText = `Speaker ${transcript.speakerId}: ${transcript.text}`;
+  const lines = wrapTextLines(ctx, mainText, maxTextWidth);
+  if (transcript.translation) {
+    lines.push(
+      ...wrapTextLines(ctx, `(${transcript.translation})`, maxTextWidth),
+    );
+  }
+  if (lines.length === 0) {
+    ctx.restore();
+    return;
+  }
+
+  let widest = 0;
+  for (const line of lines) {
+    widest = Math.max(widest, ctx.measureText(line).width);
+  }
+
+  const boxWidth = Math.min(width * 0.92, widest + paddingX * 2);
+  const boxHeight = lines.length * lineHeight + paddingY * 2;
+  const boxX = (width - boxWidth) / 2;
+  const boxY = height - boxHeight - Math.max(12, Math.round(height * 0.04));
+  const radius = Math.min(10, boxHeight / 3);
+
+  ctx.fillStyle = "rgba(0, 0, 0, 0.78)";
+  ctx.beginPath();
+  if (typeof ctx.roundRect === "function") {
+    ctx.roundRect(boxX, boxY, boxWidth, boxHeight, radius);
+  } else {
+    ctx.rect(boxX, boxY, boxWidth, boxHeight);
+  }
+  ctx.fill();
+
+  ctx.fillStyle = "#ffffff";
+  lines.forEach((line, idx) => {
+    ctx.fillText(line, width / 2, boxY + paddingY + idx * lineHeight);
+  });
+  ctx.restore();
+}
+
+function selectPreferredMimeType(): string {
+  return typeof MediaRecorder !== "undefined" &&
+    typeof MediaRecorder.isTypeSupported === "function"
+    ? (MIME_CANDIDATES.find((m) => MediaRecorder.isTypeSupported(m)) ?? "")
+    : "";
+}
+
+// shortcut: real-time canvas burn-in; upgrade to WebCodecs/WASM muxing if faster-than-realtime subtitle export is needed
+async function renderSubtitledVideoBlob(
+  segment: CompiledVideoSegment,
+  transcripts: Transcript[],
+  onSegmentProgress?: (ratio: number) => void,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  if (signal?.aborted) {
+    throw new DOMException("Aborted", "AbortError");
+  }
+
+  const sourceUrl = URL.createObjectURL(segment.blob);
+  const video = document.createElement("video");
+  video.src = sourceUrl;
+  video.playsInline = true;
+  video.preload = "auto";
+  video.crossOrigin = "anonymous";
+
+  let audioCtx: AudioContext | null = null;
+  let recorder: MediaRecorder | null = null;
+  let rafId: number | null = null;
+  let drawTimer: ReturnType<typeof setInterval> | null = null;
+  let cleaned = false;
+
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    if (drawTimer !== null) {
+      clearInterval(drawTimer);
+      drawTimer = null;
+    }
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+    URL.revokeObjectURL(sourceUrl);
+    if (audioCtx && audioCtx.state !== "closed") {
+      audioCtx.close().catch(() => {});
+    }
+    audioCtx = null;
+  };
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const onLoaded = () => {
+        video.removeEventListener("error", onError);
+        resolve();
+      };
+      const onError = () => {
+        video.removeEventListener("loadeddata", onLoaded);
+        reject(new Error("Failed to decode video for subtitle export."));
+      };
+      if (video.readyState >= 2) {
+        resolve();
+        return;
+      }
+      video.addEventListener("loadeddata", onLoaded, { once: true });
+      video.addEventListener("error", onError, { once: true });
+      video.load();
+    });
+
+    if (signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+
+    const width = video.videoWidth || 1280;
+    const height = video.videoHeight || 720;
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      throw new Error("Could not initialize canvas for subtitle rendering.");
+    }
+
+    const estimatedDurationSec = Number.isFinite(video.duration) && video.duration > 0
+      ? video.duration
+      : Math.max(0.1, (segment.endTimestamp - segment.startTimestamp) / 1000);
+
+    const stream = canvas.captureStream(30);
+
+    // Silently attach audio track if browser supports MediaElementAudioSourceNode
+    try {
+      const AudioContextClass =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
+      if (
+        AudioContextClass &&
+        typeof AudioContextClass.prototype.createMediaElementSource === "function"
+      ) {
+        audioCtx = new AudioContextClass();
+        const source = audioCtx.createMediaElementSource(video);
+        const dest = audioCtx.createMediaStreamDestination();
+        source.connect(dest);
+        for (const track of dest.stream.getAudioTracks()) {
+          if (track.readyState === "live") {
+            stream.addTrack(track);
+          }
+        }
+      }
+    } catch {
+      // Proceed video-only if audio graph is unavailable
+    }
+
+    const selectedMime = selectPreferredMimeType();
+    const mimeType = selectedMime || "video/webm";
+    const chunks: Blob[] = [];
+
+    const drawFrame = () => {
+      try {
+        ctx.drawImage(video, 0, 0, width, height);
+      } catch {
+        // ignore if frame not yet ready
+      }
+      const absMs = segment.startTimestamp + video.currentTime * 1000;
+      const active = transcripts.find(
+        (t) => absMs >= t.startTimestamp && absMs <= t.endTimestamp,
+      );
+      if (active) {
+        drawSubtitleOverlay(ctx, width, height, active);
+      }
+      onSegmentProgress?.(
+        Math.min(0.99, Math.max(0, video.currentTime / estimatedDurationSec)),
+      );
+    };
+
+    const resultBlob = await new Promise<Blob>((resolve, reject) => {
+      const onAbort = () => {
+        if (recorder && recorder.state !== "inactive") {
+          try {
+            recorder.stop();
+          } catch {
+            // ignore
+          }
+        }
+        reject(new DOMException("Aborted", "AbortError"));
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+
+      try {
+        recorder = new MediaRecorder(stream, {
+          videoBitsPerSecond: 1_500_000,
+          ...(selectedMime ? { mimeType: selectedMime } : {}),
+        });
+      } catch (err) {
+        signal?.removeEventListener("abort", onAbort);
+        reject(err);
+        return;
+      }
+
+      recorder.ondataavailable = (e: BlobEvent) => {
+        if (e.data && e.data.size > 0) chunks.push(e.data);
+      };
+      recorder.onerror = () => {
+        signal?.removeEventListener("abort", onAbort);
+        reject(new Error("MediaRecorder failed while burning subtitles."));
+      };
+      recorder.onstop = () => {
+        signal?.removeEventListener("abort", onAbort);
+        if (signal?.aborted) {
+          reject(new DOMException("Aborted", "AbortError"));
+          return;
+        }
+        onSegmentProgress?.(1);
+        resolve(new Blob(chunks, { type: chunks[0]?.type || mimeType }));
+      };
+
+      const onEnded = () => {
+        drawFrame();
+        if (recorder && recorder.state !== "inactive") {
+          try {
+            recorder.stop();
+          } catch {
+            // ignore
+          }
+        }
+      };
+      const onVideoError = () => {
+        signal?.removeEventListener("abort", onAbort);
+        if (recorder && recorder.state !== "inactive") {
+          try {
+            recorder.stop();
+          } catch {
+            // ignore
+          }
+        }
+        reject(new Error("Video playback error during subtitle export."));
+      };
+
+      video.addEventListener("ended", onEnded, { once: true });
+      video.addEventListener("error", onVideoError, { once: true });
+
+      drawFrame();
+      recorder.start(1_000);
+
+      const tick = () => {
+        if (cleaned || signal?.aborted || video.ended) return;
+        drawFrame();
+        rafId = requestAnimationFrame(tick);
+      };
+      rafId = requestAnimationFrame(tick);
+      // Fallback timer keeps frames flowing if rAF is throttled
+      drawTimer = setInterval(() => {
+        if (cleaned || signal?.aborted || video.ended) return;
+        drawFrame();
+      }, 100);
+
+      video.play().catch((err) => {
+        signal?.removeEventListener("abort", onAbort);
+        if (recorder && recorder.state !== "inactive") {
+          try {
+            recorder.stop();
+          } catch {
+            // ignore
+          }
+        }
+        reject(err);
+      });
+    });
+
+    return resultBlob;
+  } finally {
+    cleanup();
+  }
+}
+
+export interface StartVideoCaptureOptions {
   sessionId: string;
+  source?: VideoCaptureSource;
   offsetTimestamp: number;
   getTimestampMs: () => number;
   existingStream?: MediaStream | null;
@@ -157,8 +556,8 @@ export interface StartScreenVideoOptions {
   onVideoEnded?: () => void;
 }
 
-export class ScreenVideoManager {
-  private displayStream: MediaStream | null = null;
+export class VideoCaptureManager {
+  private sourceStream: MediaStream | null = null;
   private videoTrack: MediaStreamTrack | null = null;
   private liveStream: MediaStream | null = null;
   private ownsStream = false;
@@ -190,15 +589,16 @@ export class ScreenVideoManager {
     return this.liveStream;
   }
 
-  async start(options: StartScreenVideoOptions): Promise<MediaStream> {
+  async start(options: StartVideoCaptureOptions): Promise<MediaStream> {
     if (typeof window === "undefined") {
-      throw new Error("Screen video capture requires a browser environment.");
+      throw new Error("Video capture requires a browser environment.");
     }
 
     await this.stop();
 
     const {
       sessionId,
+      source = "screen",
       offsetTimestamp,
       getTimestampMs,
       existingStream,
@@ -210,26 +610,36 @@ export class ScreenVideoManager {
     let stream: MediaStream | null = null;
     let ownsStream = false;
 
-    const existingVideoTrack = existingStream?.getVideoTracks()[0];
-    const existingSettings = existingVideoTrack?.getSettings?.();
-    const isReusableVideo =
-      existingVideoTrack &&
-      existingVideoTrack.readyState === "live" &&
-      (existingSettings?.width === undefined || existingSettings.width > 1);
+    const videoConstraints: MediaTrackConstraints = {
+      frameRate: { ideal: 15, max: 30 },
+      width: { ideal: 1280 },
+      height: { ideal: 720 },
+    };
 
-    if (existingStream && isReusableVideo) {
-      stream = existingStream;
-      ownsStream = false;
-    } else {
-      stream = await navigator.mediaDevices.getDisplayMedia({
-        video: {
-          frameRate: { ideal: 15, max: 30 },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-        },
+    if (source === "camera") {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: videoConstraints,
         audio: false,
       });
       ownsStream = true;
+    } else {
+      const existingVideoTrack = existingStream?.getVideoTracks()[0];
+      const existingSettings = existingVideoTrack?.getSettings?.();
+      const isReusableVideo =
+        existingVideoTrack &&
+        existingVideoTrack.readyState === "live" &&
+        (existingSettings?.width === undefined || existingSettings.width > 1);
+
+      if (existingStream && isReusableVideo) {
+        stream = existingStream;
+        ownsStream = false;
+      } else {
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: videoConstraints,
+          audio: false,
+        });
+        ownsStream = true;
+      }
     }
 
     const videoTrack = stream.getVideoTracks()[0];
@@ -237,10 +647,14 @@ export class ScreenVideoManager {
       if (ownsStream) {
         stream.getTracks().forEach((t) => t.stop());
       }
-      throw new Error("No video track found in selected screen share.");
+      throw new Error(
+        source === "camera"
+          ? "No video track found from camera."
+          : "No video track found in selected screen share.",
+      );
     }
 
-    this.displayStream = stream;
+    this.sourceStream = stream;
     this.videoTrack = videoTrack;
     this.liveStream = new MediaStream([videoTrack]);
     this.ownsStream = ownsStream;
@@ -276,11 +690,7 @@ export class ScreenVideoManager {
       recordStream.addTrack(audioTrack);
     }
 
-    const selectedMime =
-      typeof MediaRecorder !== "undefined" &&
-      typeof MediaRecorder.isTypeSupported === "function"
-        ? (MIME_CANDIDATES.find((m) => MediaRecorder.isTypeSupported(m)) ?? "")
-        : "";
+    const selectedMime = selectPreferredMimeType();
     this.mimeType = selectedMime || "video/webm";
 
     try {
@@ -472,7 +882,7 @@ export class ScreenVideoManager {
     if (
       !this.isCapturing &&
       !this.mediaRecorder &&
-      !this.displayStream &&
+      !this.sourceStream &&
       !this.offscreenVideo &&
       this.pendingSaves.size === 0
     ) {
@@ -535,11 +945,11 @@ export class ScreenVideoManager {
       this.offscreenVideo = null;
     }
 
-    if (this.ownsStream && this.displayStream) {
-      this.displayStream.getTracks().forEach((track) => track.stop());
+    if (this.ownsStream && this.sourceStream) {
+      this.sourceStream.getTracks().forEach((track) => track.stop());
     }
 
-    this.displayStream = null;
+    this.sourceStream = null;
     this.videoTrack = null;
     this.liveStream = null;
     this.ownsStream = false;
@@ -564,26 +974,43 @@ export class ScreenVideoManager {
   static async exportSessionVideos(
     sessionId: string,
     baseFilename: string,
+    options?: ExportVideoOptions,
   ): Promise<boolean> {
     const segments = await this.getSessionVideoSegments(sessionId);
     if (segments.length === 0) return false;
 
-    if (segments.length === 1) {
-      triggerBlobDownload(
-        URL.createObjectURL(segments[0].blob),
-        `${baseFilename}.webm`,
-      );
-      return true;
-    }
+    const withSubtitles = Boolean(options?.withSubtitles);
+    const transcripts = options?.transcripts ?? [];
+    const suffix = withSubtitles ? "-subtitled" : "";
 
-    segments.forEach((seg, idx) => {
-      triggerBlobDownload(
-        URL.createObjectURL(seg.blob),
-        `${baseFilename}-part-${idx + 1}.webm`,
-      );
-    });
+    for (let idx = 0; idx < segments.length; idx++) {
+      if (options?.signal?.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
+      const seg = segments[idx];
+      const filename =
+        segments.length === 1
+          ? `${baseFilename}${suffix}.webm`
+          : `${baseFilename}-part-${idx + 1}${suffix}.webm`;
+
+      if (withSubtitles) {
+        const burnedBlob = await renderSubtitledVideoBlob(
+          seg,
+          transcripts,
+          (ratio) => {
+            const total = ((idx + ratio) / segments.length) * 100;
+            options?.onProgress?.(Math.round(total));
+          },
+          options?.signal,
+        );
+        triggerBlobDownload(URL.createObjectURL(burnedBlob), filename);
+      } else {
+        triggerBlobDownload(URL.createObjectURL(seg.blob), filename);
+      }
+    }
+    options?.onProgress?.(100);
     return true;
   }
 }
 
-export const screenVideoManager = new ScreenVideoManager();
+export const videoCaptureManager = new VideoCaptureManager();

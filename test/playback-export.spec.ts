@@ -159,8 +159,11 @@ test.describe("Playback Session & Export Suite", () => {
 
     await page.getByText("Export Session").click();
 
-    // 1. Export SRT
-    await page.getByRole("button", { name: "Export Menu" }).click();
+    // 1. Export SRT from Export tab
+    await page
+      .locator("div.hidden.lg\\:flex")
+      .getByRole("button", { name: /📥 Export/i })
+      .click();
     const srtDownloadPromise = page.waitForEvent("download");
     await page.getByRole("button", { name: /Subtitles \(\.srt\)/i }).click();
     const srtDownload = await srtDownloadPromise;
@@ -174,7 +177,6 @@ test.describe("Playback Session & Export Suite", () => {
     expect(srtText).toContain("(Translated line one)");
 
     // 2. Export JSON
-    await page.getByRole("button", { name: "Export Menu" }).click();
     const jsonDownloadPromise = page.waitForEvent("download");
     await page.getByRole("button", { name: /Data Block \(\.json\)/i }).click();
     const jsonDownload = await jsonDownloadPromise;
@@ -188,7 +190,6 @@ test.describe("Playback Session & Export Suite", () => {
     expect(jsonData[0].text).toBe("Exported line one");
 
     // 3. Export WAV
-    await page.getByRole("button", { name: "Export Menu" }).click();
     const wavDownloadPromise = page.waitForEvent("download");
     await page.getByRole("button", { name: /Audio \(\.wav\)/i }).click();
     const wavDownload = await wavDownloadPromise;
@@ -212,7 +213,10 @@ test.describe("Playback Session & Export Suite", () => {
       await dialog.accept();
     });
 
-    await page.getByRole("button", { name: "Export Menu" }).click();
+    await page
+      .locator("div.hidden.lg\\:flex")
+      .getByRole("button", { name: /📥 Export/i })
+      .click();
     await page.getByRole("button", { name: /Audio \(\.wav\)/i }).click();
 
     await expect

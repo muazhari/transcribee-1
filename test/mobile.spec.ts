@@ -29,6 +29,10 @@ test.describe("Mobile Responsive Layout Suite", () => {
       page.getByText("No audio recorded for this session."),
     ).toBeVisible();
 
+    // Switch to Export tab on mobile
+    await mobileNav.getByRole("button", { name: "📥 Export" }).click();
+    await expect(page.getByText("Export Session")).toBeVisible();
+
     // Switch to Chat tab on mobile
     await page.getByRole("button", { name: "🤖 Chat" }).click();
     await expect(

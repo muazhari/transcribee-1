@@ -22,16 +22,21 @@ import SettingsDrawer from "../components/SettingsDrawer";
 import TranscriptPanel from "../components/TranscriptPanel";
 import ChatPanel from "../components/ChatPanel";
 import PlaybackPanel from "../components/PlaybackPanel";
+import ExportPanel from "../components/ExportPanel";
 
 const MOBILE_TABS = [
   { id: "sessions", label: "🏠 Home" },
   { id: "transcription", label: "🎙️ Live" },
   { id: "playback", label: "🔊 Playback" },
+  { id: "export", label: "📥 Export" },
   { id: "chat", label: "🤖 Chat" },
 ] as const;
 
 const DESKTOP_TABS = MOBILE_TABS.filter(
-  (tab) => tab.id === "transcription" || tab.id === "playback",
+  (tab) =>
+    tab.id === "transcription" ||
+    tab.id === "playback" ||
+    tab.id === "export",
 );
 
 const getTabButtonClass = (isActive: boolean) =>
@@ -104,7 +109,7 @@ export default function Home() {
     number | null
   >(null);
   const [activeTab, setActiveTab] = useState<
-    "sessions" | "transcription" | "playback" | "chat"
+    "sessions" | "transcription" | "playback" | "export" | "chat"
   >("transcription");
 
   const openSettings = useCallback(() => setIsSettingsOpen(true), []);
@@ -112,8 +117,8 @@ export default function Home() {
     startRecording,
     stopRecording,
     applyLiveConfig,
-    toggleScreenVideo,
-    captureScreenMoment,
+    toggleVideoCapture,
+    captureVideoMoment,
   } = useRecordingSession(openSettings);
 
   const handleAskAiAboutFrame = useCallback((frame: VideoFrame) => {
@@ -242,7 +247,9 @@ export default function Home() {
         {/* Main panel */}
         <div
           className={`${
-            activeTab === "transcription" || activeTab === "playback"
+            activeTab === "transcription" ||
+            activeTab === "playback" ||
+            activeTab === "export"
               ? "flex"
               : "max-lg:hidden"
           } lg:flex flex-1 flex-col min-w-0 h-full relative`}
@@ -251,10 +258,11 @@ export default function Home() {
           <div className="hidden lg:flex w-full bg-neutral-950 border-b border-white/10 overflow-x-auto scrollbar-none shrink-0">
             <div className="flex px-4 py-3 gap-2 min-w-max w-full justify-around">
               {DESKTOP_TABS.map((tab) => {
-                const isActive =
-                  tab.id === "playback"
-                    ? activeTab === "playback"
-                    : activeTab !== "playback";
+                const effectiveTab =
+                  activeTab === "playback" || activeTab === "export"
+                    ? activeTab
+                    : "transcription";
+                const isActive = effectiveTab === tab.id;
                 return (
                   <button
                     key={tab.id}
@@ -274,13 +282,15 @@ export default function Home() {
               onInitialSeekHandled={() => setPendingPlaybackSeekMs(null)}
               onAskAiAboutFrame={handleAskAiAboutFrame}
             />
+          ) : activeTab === "export" ? (
+            <ExportPanel />
           ) : (
             <TranscriptPanel
               onRenameSession={handleRenameSession}
               startRecording={startRecording}
               stopRecording={stopRecording}
-              toggleScreenVideo={toggleScreenVideo}
-              captureScreenMoment={captureScreenMoment}
+              toggleVideoCapture={toggleVideoCapture}
+              captureVideoMoment={captureVideoMoment}
               onAskAiAboutFrame={handleAskAiAboutFrame}
               onJumpToPlayback={handleJumpToPlayback}
             />

@@ -42,8 +42,8 @@ export default function PlaybackControls({
 
   if (loadingAudio) {
     return (
-      <div className="flex flex-col items-center justify-center py-6 gap-2">
-        <div className="w-8 h-8 rounded-full border-2 border-t-violet-500 border-neutral-800 animate-spin" />
+      <div className="flex flex-col items-center justify-center py-4 gap-2">
+        <div className="w-7 h-7 rounded-full border-2 border-t-violet-500 border-neutral-800 animate-spin" />
         <span className="text-xs text-neutral-400">
           Compiling session audio...
         </span>
@@ -53,7 +53,7 @@ export default function PlaybackControls({
 
   if (!hasAudioUrl) {
     return (
-      <div className="flex flex-col items-center justify-center py-6 text-neutral-500">
+      <div className="flex flex-col items-center justify-center py-4 text-neutral-500">
         <span className="text-2xl mb-1">🔇</span>
         <span className="text-xs">No audio recorded for this session.</span>
       </div>
@@ -61,16 +61,36 @@ export default function PlaybackControls({
   }
 
   return (
-    <div className="bg-neutral-950/80 border border-white/10 p-4 sm:p-6 rounded-2xl flex flex-col gap-4 sm:gap-5 shadow-xl shadow-neutral-950/30">
-      {/* Media Button Bar */}
-      <div className="flex flex-wrap flex-col items-center justify-center gap-4 w-full">
+    <div className="bg-neutral-950/80 border border-white/10 px-4 py-3 rounded-2xl flex flex-col gap-3 shadow-lg shadow-neutral-950/30">
+      {/* Timeline Slider */}
+      <div className="flex items-center gap-3">
+        <span className="text-[0.625rem] font-mono text-neutral-400 w-10 text-right">
+          {formatTime(currentTime)}
+        </span>
+        <input
+          type="range"
+          min={0}
+          max={duration || 100}
+          step={0.1}
+          value={currentTime}
+          onChange={onTimelineChange}
+          aria-label="Playback timeline"
+          className="flex-1 h-1.5 bg-neutral-800 rounded-lg appearance-none cursor-pointer accent-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
+        />
+        <span className="text-[0.625rem] font-mono text-neutral-400 w-10 text-left">
+          {formatTime(duration)}
+        </span>
+      </div>
+
+      {/* Transport + Speed + Volume */}
+      <div className="flex flex-wrap items-center justify-center sm:justify-between gap-3">
         {/* Playback States */}
-        <div className="flex flex-wrap items-center justify-center gap-4 shrink-0">
+        <div className="flex items-center justify-center gap-2 shrink-0">
           <Button
             onClick={() => onSkip(-5)}
             variant="secondary"
             size="none"
-            className="!px-3.5 !py-2.5 !rounded-full text-neutral-400 hover:text-white whitespace-nowrap text-xs font-semibold"
+            className="!px-2.5 !py-2 !rounded-full text-neutral-400 hover:text-white text-xs"
             title="Rewind 5s"
           >
             <span>⏪</span>
@@ -79,7 +99,7 @@ export default function PlaybackControls({
             onClick={onPlayPause}
             variant="primary"
             size="none"
-            className="w-14 h-14 !rounded-full text-white text-xl shadow-lg shadow-violet-950/30"
+            className="w-10 h-10 !rounded-full text-white text-base shadow-md shadow-violet-950/30"
             title={isPlaying ? "Pause" : "Play"}
           >
             {isPlaying ? "⏸️" : "▶️"}
@@ -88,7 +108,7 @@ export default function PlaybackControls({
             onClick={onStop}
             variant="secondary"
             size="none"
-            className="!p-3 !rounded-full text-neutral-400 hover:text-white"
+            className="!p-2 !rounded-full text-neutral-400 hover:text-white text-xs"
             title="Stop & Reset"
           >
             ⏹️
@@ -97,22 +117,22 @@ export default function PlaybackControls({
             onClick={() => onSkip(5)}
             variant="secondary"
             size="none"
-            className="!px-3.5 !py-2.5 !rounded-full text-neutral-400 hover:text-white whitespace-nowrap text-xs font-semibold"
+            className="!px-2.5 !py-2 !rounded-full text-neutral-400 hover:text-white text-xs"
             title="Forward 5s"
           >
             <span>⏩</span>
           </Button>
         </div>
 
-        <div className="flex flex-row items-center justify-center gap-4 shrink-0 flex-wrap">
+        <div className="flex items-center justify-center gap-3 shrink-0 flex-wrap">
           {/* Speed Toggles */}
-          <div className="flex flex-row flex-nowrap items-center justify-center gap-1 bg-neutral-900 border border-white/5 p-1 rounded-xl shrink-0">
+          <div className="flex flex-row flex-nowrap items-center justify-center gap-0.5 bg-neutral-900 border border-white/5 p-0.5 rounded-lg shrink-0">
             {([0.5, 1.0, 1.25, 1.5, 2.0] as const).map((rate) => (
               <button
                 key={rate}
                 onClick={() => onPlaybackRateChange(rate)}
                 type="button"
-                className={`px-2.5 py-1.5 rounded-lg text-[0.625rem] font-bold transition-all cursor-pointer ${
+                className={`px-2 py-1 rounded-md text-[0.625rem] font-bold transition-all cursor-pointer ${
                   playbackRate === rate
                     ? "bg-violet-600 text-white shadow-sm"
                     : "text-neutral-400 hover:text-white"
@@ -124,12 +144,12 @@ export default function PlaybackControls({
           </div>
 
           {/* Volume Controls */}
-          <div className="flex items-center justify-center gap-3 min-w-[8.75rem] shrink-0">
+          <div className="flex items-center justify-center gap-2 shrink-0">
             <Button
               onClick={onToggleMute}
               variant="secondary"
               size="none"
-              className="!p-2 !rounded-lg hover:border-violet-500/20 text-neutral-400 hover:text-white"
+              className="!p-1.5 !rounded-lg hover:border-violet-500/20 text-neutral-400 hover:text-white text-xs"
               title={isMuted ? "Unmute" : "Mute"}
             >
               {isMuted || volume === 0
@@ -145,30 +165,11 @@ export default function PlaybackControls({
               step={0.05}
               value={isMuted ? 0 : volume}
               onChange={(e) => onVolumeChange(parseFloat(e.target.value))}
-              className="w-full max-w-[7.5rem] h-1 bg-neutral-800 rounded-lg appearance-none cursor-pointer accent-violet-500 focus:outline-none"
+              className="w-20 sm:w-24 h-1 bg-neutral-800 rounded-lg appearance-none cursor-pointer accent-violet-500 focus:outline-none"
               title="Volume slider"
             />
           </div>
         </div>
-      </div>
-
-      {/* Timeline Slider */}
-      <div className="flex items-center gap-3">
-        <span className="text-[0.625rem] font-mono text-neutral-400 w-10 text-right">
-          {formatTime(currentTime)}
-        </span>
-        <input
-          type="range"
-          min={0}
-          max={duration || 100}
-          step={0.1}
-          value={currentTime}
-          onChange={onTimelineChange}
-          className="flex-1 h-1.5 bg-neutral-800 rounded-lg appearance-none cursor-pointer accent-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
-        />
-        <span className="text-[0.625rem] font-mono text-neutral-400 w-10 text-left">
-          {formatTime(duration)}
-        </span>
       </div>
     </div>
   );

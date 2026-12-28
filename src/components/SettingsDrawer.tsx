@@ -150,7 +150,7 @@ const settingsFormSchema = z.object({
   translationLanguageB: z.string(),
   audioRouting: z.enum(["mix", "mic-only", "speaker-only"]),
   enableKeepAwake: z.boolean(),
-  enableScreenVideo: z.boolean(),
+  videoCaptureSource: z.enum(["screen", "camera"]),
 });
 
 type SettingsFormValues = z.infer<typeof settingsFormSchema>;
@@ -174,6 +174,11 @@ export default function SettingsDrawer({
   const hasDisplayMedia = useSyncExternalStore(
     () => () => {},
     () => Boolean(navigator.mediaDevices?.getDisplayMedia),
+    () => true,
+  );
+  const hasUserMedia = useSyncExternalStore(
+    () => () => {},
+    () => Boolean(navigator.mediaDevices?.getUserMedia),
     () => true,
   );
 
@@ -211,12 +216,18 @@ export default function SettingsDrawer({
       !hasDisplayMedia && values.audioRouting !== "mic-only"
         ? "mic-only"
         : values.audioRouting;
-    const enableScreenVideo = hasDisplayMedia
-      ? values.enableScreenVideo
-      : false;
+    const videoCaptureSource =
+      values.videoCaptureSource === "screen" && !hasDisplayMedia && hasUserMedia
+        ? "camera"
+        : values.videoCaptureSource;
 
     const prevConfig = config;
-    const updated = { ...values, audioRouting, enableScreenVideo };
+    const updated: ConfigState = {
+      ...prevConfig,
+      ...values,
+      audioRouting,
+      videoCaptureSource,
+    };
     dispatch(updateConfig(updated));
     onCloseHandler();
     void onApplyLiveConfig(prevConfig, updated);
@@ -380,12 +391,6 @@ export default function SettingsDrawer({
 
             <Checkbox label="Keep Alive" {...register("enableKeepAwake")} />
 
-            <Checkbox
-              label={`Screen Video${!hasDisplayMedia ? " (Not supported on this device)" : ""}`}
-              disabled={!hasDisplayMedia}
-              {...register("enableScreenVideo")}
-            />
-
             <Checkbox label="Translation" {...register("enableTranslation")} />
 
             {enableTranslation && (
@@ -463,6 +468,25 @@ export default function SettingsDrawer({
               },
             ]}
             {...register("audioRouting")}
+          />
+
+          {/* Video Capture Source */}
+          <Select
+            label="Video Capture Source"
+            error={errors.videoCaptureSource?.message}
+            options={[
+              {
+                value: "screen",
+                label: `Screen${!hasDisplayMedia ? " (Not supported on this device)" : ""}`,
+                disabled: !hasDisplayMedia,
+              },
+              {
+                value: "camera",
+                label: `Camera${!hasUserMedia ? " (Not supported on this device)" : ""}`,
+                disabled: !hasUserMedia,
+              },
+            ]}
+            {...register("videoCaptureSource")}
           />
 
           {/* Save Button */}

@@ -10,19 +10,33 @@ import persistenceReducer from "./slices/persistenceSlice";
 
 export const CONFIG_STORAGE_KEY = "transcribee:config";
 
+function normalizeLoadedConfig(rawConfig: Record<string, unknown>): ConfigState {
+  const merged: Record<string, unknown> = { ...initialConfigState, ...rawConfig };
+  if (
+    rawConfig.enableVideoCapture === undefined &&
+    typeof rawConfig.enableScreenVideo === "boolean"
+  ) {
+    merged.enableVideoCapture = rawConfig.enableScreenVideo;
+  }
+  delete merged.enableScreenVideo;
+  return merged as unknown as ConfigState;
+}
+
 function loadSavedConfig(): ConfigState | undefined {
   if (typeof window === "undefined") return undefined;
   try {
     const raw = window.localStorage.getItem(CONFIG_STORAGE_KEY);
     if (raw) {
-      return { ...initialConfigState, ...JSON.parse(raw) };
+      return normalizeLoadedConfig(JSON.parse(raw) as Record<string, unknown>);
     }
     // Migrate legacy redux-persist config so existing users keep their saved keys
     const legacy = window.localStorage.getItem("persist:root");
     if (legacy) {
       const root = JSON.parse(legacy) as { config?: string };
       if (root.config) {
-        return { ...initialConfigState, ...JSON.parse(root.config) };
+        return normalizeLoadedConfig(
+          JSON.parse(root.config) as Record<string, unknown>,
+        );
       }
     }
   } catch (err) {

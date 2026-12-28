@@ -22,8 +22,9 @@ import {
   compileVideoSegments,
   computeFrameDiff,
   findNearestFrame,
+  getVideoTimeRanges,
   selectContextFrames,
-} from "../src/lib/services/screenVideo";
+} from "../src/lib/services/videoCapture";
 import { VideoChunk, VideoFrame } from "../src/lib/services/db";
 
 function makeTranscript(
@@ -354,7 +355,43 @@ describe("getSessionTitle", () => {
   });
 });
 
-describe("screenVideo helpers", () => {
+describe("videoCapture helpers", () => {
+  test("getVideoTimeRanges aggregates segment bounds chronologically", () => {
+    const chunks: VideoChunk[] = [
+      {
+        id: 2,
+        sessionId: "s1",
+        segmentId: "seg-2",
+        startTimestamp: 10000,
+        endTimestamp: 15000,
+        mimeType: "video/webm",
+        data: new Blob(["b"], { type: "video/webm" }),
+      },
+      {
+        id: 1,
+        sessionId: "s1",
+        segmentId: "seg-1",
+        startTimestamp: 2000,
+        endTimestamp: 4000,
+        mimeType: "video/webm",
+        data: new Blob(["a1"], { type: "video/webm" }),
+      },
+      {
+        id: 3,
+        sessionId: "s1",
+        segmentId: "seg-1",
+        startTimestamp: 2000,
+        endTimestamp: 6000,
+        mimeType: "video/webm",
+        data: new Blob(["a2"], { type: "video/webm" }),
+      },
+    ];
+    assert.deepEqual(getVideoTimeRanges(chunks), [
+      { startTimestamp: 2000, endTimestamp: 6000 },
+      { startTimestamp: 10000, endTimestamp: 15000 },
+    ]);
+  });
+
   test("compileVideoSegments groups multi-chunk takes by segmentId and sorts chronologically", async () => {
     const chunks: VideoChunk[] = [
       {
@@ -423,16 +460,47 @@ describe("screenVideo helpers", () => {
     }
   });
 
-  test("findNearestFrame picks latest frame within lookahead window", () => {
+  test("findNearestFrame picks latest frame within lookahead window and respects videoRanges", () => {
     const frames: VideoFrame[] = [
       { id: "f1", sessionId: "s", timestamp: 1000, dataUrl: "", width: 1, height: 1 },
       { id: "f2", sessionId: "s", timestamp: 5000, dataUrl: "", width: 1, height: 1 },
+      { id: "f3", sessionId: "s", timestamp: 12000, dataUrl: "", width: 1, height: 1 },
     ];
     assert.equal(findNearestFrame(frames, 500)?.id, "f1");
     assert.equal(findNearestFrame(frames, 3000)?.id, "f1");
     assert.equal(findNearestFrame(frames, 4500)?.id, "f2");
     assert.equal(findNearestFrame(frames, 9000)?.id, "f2");
     assert.equal(findNearestFrame([], 1000), undefined);
+
+    const ranges = [
+      { startTimestamp: 1000, endTimestamp: 6000 },
+      { startTimestamp: 11000, endTimestamp: 15000 },
+    ];
+    // Before first range -> empty
+    assert.equal(
+      findNearestFrame(frames, 0, { endTimestampMs: 900, videoRanges: ranges }),
+      undefined,
+    );
+    // Inside first range -> matches f1
+    assert.equal(
+      findNearestFrame(frames, 2000, { endTimestampMs: 3000, videoRanges: ranges })?.id,
+      "f1",
+    );
+    // In gap between ranges -> must NOT leak f2
+    assert.equal(
+      findNearestFrame(frames, 7000, { endTimestampMs: 9000, videoRanges: ranges }),
+      undefined,
+    );
+    // After last range -> must NOT leak f3
+    assert.equal(
+      findNearestFrame(frames, 16000, { endTimestampMs: 18000, videoRanges: ranges }),
+      undefined,
+    );
+    // Empty videoRanges -> empty
+    assert.equal(
+      findNearestFrame(frames, 2000, { endTimestampMs: 3000, videoRanges: [] }),
+      undefined,
+    );
   });
 
   test("fitToTokenLimit accounts for extraTokens from attached screen frames", () => {

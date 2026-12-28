@@ -86,8 +86,8 @@ export default function TranscriptBlock({
                 e.stopPropagation();
                 onInspectFrame(nearestFrame);
               }}
-              aria-label={`View screen at ${formatMsToTime(nearestFrame.timestamp)}`}
-              title={`View screen at ${formatMsToTime(nearestFrame.timestamp)}`}
+              aria-label={`View video moment at ${formatMsToTime(nearestFrame.timestamp)}`}
+              title={`View video moment at ${formatMsToTime(nearestFrame.timestamp)}`}
               className="w-7 h-4 rounded overflow-hidden border border-white/15 hover:border-violet-400 transition-colors cursor-pointer shrink-0"
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}

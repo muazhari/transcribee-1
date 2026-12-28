@@ -82,9 +82,12 @@ export default function FrameLightboxModal({
       const res = await fetch(activeFrame.dataUrl);
       const blob = await res.blob();
       const safeTs = timeLabel.replace(/:/g, "-");
-      triggerBlobDownload(URL.createObjectURL(blob), `screen-${safeTs}.jpg`);
+      triggerBlobDownload(
+        URL.createObjectURL(blob),
+        `video-moment-${safeTs}.jpg`,
+      );
     } catch (err) {
-      console.error("Failed to download screen frame:", err);
+      console.error("Failed to download video frame:", err);
     }
   };
 
@@ -92,7 +95,7 @@ export default function FrameLightboxModal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Screen frame preview"
+      aria-label="Video frame preview"
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
       onClick={onClose}
     >
@@ -103,14 +106,16 @@ export default function FrameLightboxModal({
         {/* Header */}
         <div className="px-4 sm:px-6 py-3 border-b border-white/10 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="px-2 py-0.5 rounded bg-violet-600/30 border border-violet-500/40 text-xs font-mono text-violet-200">
-              {timeLabel}
-            </span>
+            {!matchingTranscript && (
+              <span className="px-2 py-0.5 rounded bg-violet-600/30 border border-violet-500/40 text-xs font-mono text-violet-200">
+                {timeLabel}
+              </span>
+            )}
             {activeFrame.isManual && (
               <span className="text-xs text-neutral-300">📌 Manual</span>
             )}
             {currentIndex !== -1 && (
-              <span className="text-xs text-neutral-500">
+              <span className="text-xs text-neutral-400 font-mono">
                 {currentIndex + 1} / {frames.length}
               </span>
             )}
@@ -131,7 +136,7 @@ export default function FrameLightboxModal({
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src={activeFrame.dataUrl}
-            alt={`Screen preview at ${timeLabel}`}
+            alt={`Video frame preview at ${timeLabel}`}
             className="max-w-full max-h-[60vh] object-contain"
           />
 
@@ -140,9 +145,20 @@ export default function FrameLightboxModal({
               type="button"
               onClick={() => onChangeFrame(frames[currentIndex - 1])}
               aria-label="Previous frame"
-              className="absolute left-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-black/70 hover:bg-violet-600 text-white border border-white/15 flex items-center justify-center cursor-pointer transition-colors"
+              className="absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-black/70 hover:bg-violet-600 text-white border border-white/15 flex items-center justify-center cursor-pointer transition-colors"
             >
-              ‹
+              <svg
+                className="w-5 h-5"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.25"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <polyline points="15 18 9 12 15 6" />
+              </svg>
             </button>
           )}
           {hasNext && (
@@ -150,9 +166,20 @@ export default function FrameLightboxModal({
               type="button"
               onClick={() => onChangeFrame(frames[currentIndex + 1])}
               aria-label="Next frame"
-              className="absolute right-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-black/70 hover:bg-violet-600 text-white border border-white/15 flex items-center justify-center cursor-pointer transition-colors"
+              className="absolute right-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-black/70 hover:bg-violet-600 text-white border border-white/15 flex items-center justify-center cursor-pointer transition-colors"
             >
-              ›
+              <svg
+                className="w-5 h-5"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.25"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <polyline points="9 18 15 12 9 6" />
+              </svg>
             </button>
           )}
         </div>

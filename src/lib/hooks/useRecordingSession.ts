@@ -19,9 +19,14 @@ import {
 import {
   addSessionVideoFrame,
   setSessionHasVideo,
+  startSessionVideoRange,
+  endSessionVideoRange,
 } from "../store/slices/persistenceSlice";
 import { audioCaptureManager } from "../services/audioCapture";
-import { screenVideoManager } from "../services/screenVideo";
+import {
+  videoCaptureManager,
+  VideoCaptureSource,
+} from "../services/videoCapture";
 import { sonioxStreamClient } from "../services/soniox";
 import { keepAliveManager } from "../services/keepAlive";
 
@@ -72,47 +77,61 @@ export function useRecordingSession(openSettings: () => void) {
   useEffect(() => {
     return () => {
       flushSave();
-      void screenVideoManager.stop();
+      void videoCaptureManager.stop();
       keepAliveManager.stop();
     };
   }, [flushSave]);
 
+  const stopVideoCapture = useCallback(async () => {
+    const endMs = audioCaptureManager.getRecordedDurationMs();
+    await videoCaptureManager.stop();
+    dispatch(endSessionVideoRange(endMs));
+    dispatch(setIsCapturingVideo(false));
+  }, [dispatch]);
+
   const stopRecordingWithError = useCallback(
     async (errorMessage?: string) => {
       isStartingRef.current = false;
-      // Stop screen video BEFORE audio so final MediaRecorder chunks flush before borrowed tracks close
-      await screenVideoManager.stop();
+      // Stop video capture BEFORE audio so final MediaRecorder chunks flush before borrowed tracks close
+      await stopVideoCapture();
       await audioCaptureManager.stop();
       sonioxStreamClient.disconnect();
       await keepAliveManager.stop();
       finalizeAndFlush();
       dispatch(stopRecordingState(errorMessage));
     },
-    [dispatch, finalizeAndFlush],
+    [dispatch, finalizeAndFlush, stopVideoCapture],
   );
 
-  const startScreenCapture = useCallback(
+  const startVideoCapture = useCallback(
     async (
       sessionId: string,
       offsetMs: number,
+      source: VideoCaptureSource,
       reuseDisplayStream: boolean,
     ) => {
-      await screenVideoManager.start({
+      await videoCaptureManager.start({
         sessionId,
+        source,
         offsetTimestamp: offsetMs,
         getTimestampMs: () => audioCaptureManager.getRecordedDurationMs(),
-        existingStream: reuseDisplayStream
-          ? audioCaptureManager.getDisplayStream()
-          : null,
+        existingStream:
+          source === "screen" && reuseDisplayStream
+            ? audioCaptureManager.getDisplayStream()
+            : null,
         audioTrack: audioCaptureManager.getMixedAudioTrack(),
         onFrameCaptured: (frame) => {
           dispatch(addSessionVideoFrame(frame));
           dispatch(setSessionHasVideo(true));
         },
         onVideoEnded: () => {
+          dispatch(
+            endSessionVideoRange(audioCaptureManager.getRecordedDurationMs()),
+          );
           dispatch(setIsCapturingVideo(false));
         },
       });
+      dispatch(startSessionVideoRange(offsetMs));
       dispatch(setIsCapturingVideo(true));
       dispatch(setSessionHasVideo(true));
     },
@@ -150,6 +169,9 @@ export function useRecordingSession(openSettings: () => void) {
             dispatch(setIsReconnecting(false));
 
             if (!audioCaptureManager.isRunning) {
+              const shouldCaptureScreenStream =
+                config.enableVideoCapture &&
+                config.videoCaptureSource === "screen";
               audioCaptureManager
                 .start(
                   activeSession.id,
@@ -157,24 +179,26 @@ export function useRecordingSession(openSettings: () => void) {
                   (pcmData) => sonioxStreamClient.sendAudio(pcmData),
                   offsetTimestamp,
                   handleTrackEnded,
-                  config.enableScreenVideo,
+                  shouldCaptureScreenStream,
                 )
                 .then(async () => {
-                  if (!config.enableScreenVideo) return;
+                  if (!config.enableVideoCapture) return;
                   try {
-                    await startScreenCapture(
+                    await startVideoCapture(
                       activeSession.id,
                       offsetTimestamp,
-                      config.audioRouting !== "mic-only",
+                      config.videoCaptureSource,
+                      config.videoCaptureSource === "screen" &&
+                        config.audioRouting !== "mic-only",
                     );
                   } catch (err: unknown) {
-                    console.error("Screen video capture failed:", err);
+                    console.error("Video capture failed:", err);
                     const errMsg =
                       err instanceof Error ? err.message : String(err);
                     dispatch(setIsCapturingVideo(false));
                     dispatch(
                       setStreamError(
-                        `Screen video capture could not start: ${errMsg}`,
+                        `Video capture could not start: ${errMsg}`,
                       ),
                     );
                   }
@@ -213,7 +237,7 @@ export function useRecordingSession(openSettings: () => void) {
           },
           onClose: async () => {
             isStartingRef.current = false;
-            await screenVideoManager.stop();
+            await stopVideoCapture();
             await audioCaptureManager.stop();
             await keepAliveManager.stop();
             finalizeAndFlush();
@@ -265,7 +289,8 @@ export function useRecordingSession(openSettings: () => void) {
       dispatch,
       finalizeAndFlush,
       handleTrackEnded,
-      startScreenCapture,
+      startVideoCapture,
+      stopVideoCapture,
     ],
   );
 
@@ -342,9 +367,11 @@ export function useRecordingSession(openSettings: () => void) {
     async (prev: ConfigState, next: ConfigState) => {
       if (audioCaptureManager.isRunning && activeSession) {
         if (next.audioRouting !== prev.audioRouting) {
+          const wasCapturing = videoCaptureManager.isRunning;
           const resumeOffset = audioCaptureManager.getRecordedDurationMs();
-          await screenVideoManager.stop();
-          dispatch(setIsCapturingVideo(false));
+          if (wasCapturing) {
+            await stopVideoCapture();
+          }
           try {
             await audioCaptureManager.start(
               activeSession.id,
@@ -352,24 +379,24 @@ export function useRecordingSession(openSettings: () => void) {
               (pcmData) => sonioxStreamClient.sendAudio(pcmData),
               resumeOffset,
               handleTrackEnded,
-              next.enableScreenVideo,
+              wasCapturing && next.videoCaptureSource === "screen",
             );
-            if (next.enableScreenVideo) {
+            if (wasCapturing) {
               try {
-                await startScreenCapture(
+                await startVideoCapture(
                   activeSession.id,
                   resumeOffset,
-                  next.audioRouting !== "mic-only",
+                  next.videoCaptureSource,
+                  next.videoCaptureSource === "screen" &&
+                    next.audioRouting !== "mic-only",
                 );
               } catch (err: unknown) {
-                console.error("Screen video restart failed:", err);
+                console.error("Video capture restart failed:", err);
                 const errMsg =
                   err instanceof Error ? err.message : String(err);
                 dispatch(setIsCapturingVideo(false));
                 dispatch(
-                  setStreamError(
-                    `Screen video capture could not start: ${errMsg}`,
-                  ),
+                  setStreamError(`Video capture could not start: ${errMsg}`),
                 );
               }
             }
@@ -380,23 +407,25 @@ export function useRecordingSession(openSettings: () => void) {
             await stopRecordingWithError(`Audio rerouting failed: ${errMsg}`);
             return;
           }
-        } else if (next.enableScreenVideo !== prev.enableScreenVideo) {
-          if (next.enableScreenVideo) {
-            try {
-              await startScreenCapture(
-                activeSession.id,
-                audioCaptureManager.getRecordedDurationMs(),
-                false,
-              );
-            } catch (err: unknown) {
-              console.error("Screen video start failed:", err);
-              const errMsg = err instanceof Error ? err.message : String(err);
-              dispatch(setIsCapturingVideo(false));
-              alert(`Could not start screen video: ${errMsg}`);
-            }
-          } else {
-            await screenVideoManager.stop();
+        } else if (
+          next.videoCaptureSource !== prev.videoCaptureSource &&
+          videoCaptureManager.isRunning
+        ) {
+          const resumeOffset = audioCaptureManager.getRecordedDurationMs();
+          await stopVideoCapture();
+          try {
+            await startVideoCapture(
+              activeSession.id,
+              resumeOffset,
+              next.videoCaptureSource,
+              next.videoCaptureSource === "screen" &&
+                next.audioRouting !== "mic-only",
+            );
+          } catch (err: unknown) {
+            console.error("Video capture source switch failed:", err);
+            const errMsg = err instanceof Error ? err.message : String(err);
             dispatch(setIsCapturingVideo(false));
+            alert(`Could not start video capture: ${errMsg}`);
           }
         }
       }
@@ -413,45 +442,55 @@ export function useRecordingSession(openSettings: () => void) {
       activeSession,
       dispatch,
       handleTrackEnded,
-      startScreenCapture,
+      startVideoCapture,
+      stopVideoCapture,
       stopRecordingWithError,
     ],
   );
 
-  const toggleScreenVideo = useCallback(async () => {
+  const toggleVideoCapture = useCallback(async () => {
     if (!audioCaptureManager.isRunning || !activeSession) {
-      dispatch(updateConfig({ enableScreenVideo: !config.enableScreenVideo }));
+      dispatch(
+        updateConfig({ enableVideoCapture: !config.enableVideoCapture }),
+      );
       return;
     }
 
-    if (screenVideoManager.isRunning) {
-      await screenVideoManager.stop();
-      dispatch(setIsCapturingVideo(false));
+    if (videoCaptureManager.isRunning) {
+      await stopVideoCapture();
     } else {
       try {
-        await startScreenCapture(
+        await startVideoCapture(
           activeSession.id,
           audioCaptureManager.getRecordedDurationMs(),
+          config.videoCaptureSource,
           false,
         );
       } catch (err: unknown) {
-        console.error("Screen video toggle failed:", err);
+        console.error("Video capture toggle failed:", err);
         const errMsg = err instanceof Error ? err.message : String(err);
         dispatch(setIsCapturingVideo(false));
-        alert(`Could not start screen video: ${errMsg}`);
+        alert(`Could not start video capture: ${errMsg}`);
       }
     }
-  }, [activeSession, config.enableScreenVideo, dispatch, startScreenCapture]);
+  }, [
+    activeSession,
+    config.enableVideoCapture,
+    config.videoCaptureSource,
+    dispatch,
+    startVideoCapture,
+    stopVideoCapture,
+  ]);
 
-  const captureScreenMoment = useCallback(async () => {
-    await screenVideoManager.captureSnapshotNow(true);
+  const captureVideoMoment = useCallback(async () => {
+    await videoCaptureManager.captureSnapshotNow(true);
   }, []);
 
   return {
     startRecording,
     stopRecording,
     applyLiveConfig,
-    toggleScreenVideo,
-    captureScreenMoment,
+    toggleVideoCapture,
+    captureVideoMoment,
   };
 }

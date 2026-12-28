@@ -25,6 +25,7 @@ export interface ChatPair {
   question: string;
   answer: string;
   timestamp: Date;
+  images?: string[];
 }
 
 export interface AudioChunk {
@@ -284,6 +285,12 @@ class TranscribeeDB {
     return cursor ? (cursor.value as AudioChunk) : null;
   }
 
+  async hasAudioChunks(sessionId: string): Promise<boolean> {
+    const store = await this.getStore("audioChunks");
+    const count = await this.req(store.index("sessionId").count(sessionId));
+    return count > 0;
+  }
+
   async getAudioChunksForRange(
     sessionId: string,
     startTimestampMs: number,
@@ -318,6 +325,36 @@ class TranscribeeDB {
     const store = await this.getStore("videoChunks");
     const count = await this.req(store.index("sessionId").count(sessionId));
     return count > 0;
+  }
+
+  async getSessionVideoRanges(
+    sessionId: string,
+  ): Promise<Array<{ startTimestamp: number; endTimestamp: number }>> {
+    const chunks = await this.getSessionVideoChunks(sessionId);
+    if (chunks.length === 0) return [];
+    const ranges = new Map<
+      string,
+      { startTimestamp: number; endTimestamp: number }
+    >();
+    for (const chunk of chunks) {
+      const existing = ranges.get(chunk.segmentId);
+      if (!existing) {
+        ranges.set(chunk.segmentId, {
+          startTimestamp: chunk.startTimestamp,
+          endTimestamp: chunk.endTimestamp,
+        });
+      } else {
+        if (chunk.startTimestamp < existing.startTimestamp) {
+          existing.startTimestamp = chunk.startTimestamp;
+        }
+        if (chunk.endTimestamp > existing.endTimestamp) {
+          existing.endTimestamp = chunk.endTimestamp;
+        }
+      }
+    }
+    return Array.from(ranges.values()).sort(
+      (a, b) => a.startTimestamp - b.startTimestamp,
+    );
   }
 
   // --- Video Frames ---

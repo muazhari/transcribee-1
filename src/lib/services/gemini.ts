@@ -44,6 +44,7 @@ export interface GeminiQueryConfig {
   chatHistory: { role: "user" | "assistant"; content: string }[];
   question: string;
   videoFrames?: GeminiVideoFrameInput[];
+  attachedImages?: string[];
   signal?: AbortSignal;
 }
 
@@ -70,38 +71,70 @@ export async function askGeminiStream(
       : {}),
   });
 
-  // Build final user message (multimodal when screen frames are attached)
+  // Build final user message (multimodal when video frames or attached images are present)
   let userMessage: HumanMessage;
-  if (config.videoFrames && config.videoFrames.length > 0) {
+  const hasVideoFrames = Boolean(config.videoFrames && config.videoFrames.length > 0);
+  const hasAttachedImages = Boolean(
+    config.attachedImages && config.attachedImages.length > 0,
+  );
+  if (hasVideoFrames || hasAttachedImages) {
     const contentBlocks: Array<
       | { type: "text"; text: string }
       | { type: "media"; mimeType: string; data: string }
-    > = [
-      {
+    > = [];
+
+    if (hasVideoFrames) {
+      contentBlocks.push({
         type: "text",
-        text: "Timestamped screen captures from this session (aligned with the transcript timestamps):",
-      },
-    ];
-    for (const frame of config.videoFrames) {
-      const commaIdx = frame.dataUrl.indexOf(",");
-      if (commaIdx === -1) continue;
-      const meta = frame.dataUrl.slice(0, commaIdx);
-      const base64 = frame.dataUrl.slice(commaIdx + 1);
-      const mimeType =
-        meta.replace(/^data:/, "").split(";")[0] || "image/jpeg";
-      contentBlocks.push(
-        {
-          type: "text",
-          text: `[Screen at ${formatMsToTime(frame.timestampMs)}]`,
-        },
-        {
-          type: "media",
-          mimeType,
-          data: base64,
-        },
-      );
+        text: "Timestamped video frames from this session (aligned with the transcript timestamps):",
+      });
+      for (const frame of config.videoFrames!) {
+        const commaIdx = frame.dataUrl.indexOf(",");
+        if (commaIdx === -1) continue;
+        const meta = frame.dataUrl.slice(0, commaIdx);
+        const base64 = frame.dataUrl.slice(commaIdx + 1);
+        const mimeType =
+          meta.replace(/^data:/, "").split(";")[0] || "image/jpeg";
+        contentBlocks.push(
+          {
+            type: "text",
+            text: `[Video frame at ${formatMsToTime(frame.timestampMs)}]`,
+          },
+          {
+            type: "media",
+            mimeType,
+            data: base64,
+          },
+        );
+      }
     }
-    contentBlocks.push({ type: "text", text: config.question });
+
+    if (hasAttachedImages) {
+      for (const dataUrl of config.attachedImages!) {
+        const commaIdx = dataUrl.indexOf(",");
+        if (commaIdx === -1) continue;
+        const meta = dataUrl.slice(0, commaIdx);
+        const base64 = dataUrl.slice(commaIdx + 1);
+        const mimeType =
+          meta.replace(/^data:/, "").split(";")[0] || "image/png";
+        contentBlocks.push(
+          {
+            type: "text",
+            text: "[Attached image]",
+          },
+          {
+            type: "media",
+            mimeType,
+            data: base64,
+          },
+        );
+      }
+    }
+
+    contentBlocks.push({
+      type: "text",
+      text: config.question || "Please analyze the attached image(s).",
+    });
     userMessage = new HumanMessage({ content: contentBlocks });
   } else {
     userMessage = new HumanMessage(config.question);

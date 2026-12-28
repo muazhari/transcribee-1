@@ -10,6 +10,7 @@ import Button from "../atoms/Button";
 interface ChatMessageProps {
   role?: "user" | "assistant";
   content?: string;
+  images?: string[];
   isStreaming?: boolean;
   isSkeleton?: boolean;
 }
@@ -55,6 +56,7 @@ const markdownComponents = {
 export default function ChatMessage({
   role = "assistant",
   content = "",
+  images,
   isStreaming = false,
   isSkeleton = false,
 }: ChatMessageProps) {
@@ -130,6 +132,19 @@ export default function ChatMessage({
           </Button>
         )}
       </div>
+      {images && images.length > 0 && (
+        <div className="flex flex-wrap gap-2 my-1">
+          {images.map((src, idx) => (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              key={idx}
+              src={src}
+              alt={`Attached image ${idx + 1}`}
+              className="max-w-[12rem] max-h-36 rounded-lg object-cover border border-white/15"
+            />
+          ))}
+        </div>
+      )}
       <div className="markdown-content text-sm leading-relaxed space-y-2 break-words [&_.katex-display]:overflow-x-auto [&_.katex-display]:py-1">
         <ReactMarkdown
           remarkPlugins={remarkPlugins}

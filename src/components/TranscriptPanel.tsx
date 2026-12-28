@@ -6,29 +6,23 @@ import { VideoFrame } from "../lib/services/db";
 import { AudioCaptureManager } from "../lib/services/audioCapture";
 import {
   findNearestFrame,
-  screenVideoManager,
-  ScreenVideoManager,
-} from "../lib/services/screenVideo";
-import {
-  generateSrtContent,
-  downloadFile,
-  triggerBlobDownload,
-} from "../lib/utils/exportUtils";
+  videoCaptureManager,
+} from "../lib/services/videoCapture";
 import { getDefaultSessionTitle } from "../lib/utils/transcriptUtils";
 
-import ExportDropdown from "./molecules/ExportDropdown";
 import TranscriptBlock from "./molecules/TranscriptBlock";
 import RecordingControls from "./molecules/RecordingControls";
-import ScreenFrameStrip from "./molecules/ScreenFrameStrip";
+import VideoFrameStrip from "./molecules/VideoFrameStrip";
 import FrameLightboxModal from "./molecules/FrameLightboxModal";
 import WarningBanner from "./atoms/WarningBanner";
+import Button from "./atoms/Button";
 
 interface TranscriptPanelProps {
   onRenameSession: (title: string) => void;
   startRecording: () => void;
   stopRecording: () => void;
-  toggleScreenVideo: () => void;
-  captureScreenMoment: () => void;
+  toggleVideoCapture: () => void;
+  captureVideoMoment: () => void;
   onAskAiAboutFrame: (frame: VideoFrame) => void;
   onJumpToPlayback: (timestampMs: number) => void;
 }
@@ -39,8 +33,8 @@ export default function TranscriptPanel({
   onRenameSession,
   startRecording,
   stopRecording,
-  toggleScreenVideo,
-  captureScreenMoment,
+  toggleVideoCapture,
+  captureVideoMoment,
   onAskAiAboutFrame,
   onJumpToPlayback,
 }: TranscriptPanelProps) {
@@ -48,12 +42,15 @@ export default function TranscriptPanel({
     (state) => state.persistence.activeSession,
   );
   const videoFrames = useAppSelector((state) => state.persistence.videoFrames);
-  const hasVideo = useAppSelector((state) => state.persistence.hasVideo);
+  const videoRanges = useAppSelector((state) => state.persistence.videoRanges);
   const transcripts = useAppSelector(
     (state) => state.transcription.transcripts,
   );
-  const enableScreenVideo = useAppSelector(
-    (state) => state.config.enableScreenVideo,
+  const enableVideoCapture = useAppSelector(
+    (state) => state.config.enableVideoCapture,
+  );
+  const videoCaptureSource = useAppSelector(
+    (state) => state.config.videoCaptureSource,
   );
   const {
     isRecording,
@@ -69,11 +66,16 @@ export default function TranscriptPanel({
     () => Boolean(navigator.mediaDevices?.getDisplayMedia),
     () => true,
   );
+  const hasUserMedia = useSyncExternalStore(
+    () => () => {},
+    () => Boolean(navigator.mediaDevices?.getUserMedia),
+    () => true,
+  );
+  const canCaptureVideo =
+    videoCaptureSource === "camera" ? hasUserMedia : hasDisplayMedia;
 
   const containerRef = useRef<HTMLDivElement>(null);
   const liveVideoRef = useRef<HTMLVideoElement>(null);
-  const [exportingAudio, setExportingAudio] = useState(false);
-  const [exportingVideo, setExportingVideo] = useState(false);
   const [previewExpanded, setPreviewExpanded] = useState(true);
   const [lightboxFrame, setLightboxFrame] = useState<VideoFrame | null>(null);
   const isAutoScrollLocked = useRef(true);
@@ -81,12 +83,12 @@ export default function TranscriptPanel({
   const [unpinnedKey, setUnpinnedKey] = useState<string | null>(null);
   const showScrollBottom = unpinnedKey === pinKey;
 
-  // Attach live screen MediaStream to preview video element
+  // Attach live video MediaStream to preview video element
   useEffect(() => {
     const el = liveVideoRef.current;
     if (!el) return;
     if (isCapturingVideo && previewExpanded) {
-      el.srcObject = screenVideoManager.getLiveStream();
+      el.srcObject = videoCaptureManager.getLiveStream();
       el.play().catch(() => {});
     } else {
       el.srcObject = null;
@@ -146,62 +148,8 @@ export default function TranscriptPanel({
     );
 
   const defaultTitle = getDefaultSessionTitle(activeSession.createdAt);
-  const baseFilename =
-    (activeSession.title || defaultTitle)
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-|-$/g, "") || "session";
-
-  const handleExportSrt = () =>
-    downloadFile(
-      generateSrtContent(transcripts),
-      `${baseFilename}-transcript.srt`,
-      "text/srt",
-    );
-
-  const handleExportJson = () =>
-    downloadFile(
-      JSON.stringify(transcripts, null, 2),
-      `${baseFilename}-transcript.json`,
-      "application/json",
-    );
-
-  const handleExportAudio = async () => {
-    setExportingAudio(true);
-    try {
-      const url = await AudioCaptureManager.getSessionAudioWavUrl(
-        activeSession.id,
-      );
-      if (!url) {
-        alert("No audio recorded for this session yet.");
-        return;
-      }
-      triggerBlobDownload(url, `${baseFilename}.wav`);
-    } catch (e) {
-      console.error("Failed to compile audio for export:", e);
-      alert("Failed to export audio.");
-    } finally {
-      setExportingAudio(false);
-    }
-  };
-
-  const handleExportVideo = async () => {
-    setExportingVideo(true);
-    try {
-      const ok = await ScreenVideoManager.exportSessionVideos(
-        activeSession.id,
-        baseFilename,
-      );
-      if (!ok) {
-        alert("No screen video recorded for this session yet.");
-      }
-    } catch (e) {
-      console.error("Failed to compile video for export:", e);
-      alert("Failed to export screen video.");
-    } finally {
-      setExportingVideo(false);
-    }
-  };
+  const sourceIcon = videoCaptureSource === "camera" ? "📷" : "🖥️";
+  const sourceLabel = videoCaptureSource === "camera" ? "Camera" : "Screen";
 
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-neutral-900 text-white min-w-0 overflow-hidden">
@@ -214,16 +162,38 @@ export default function TranscriptPanel({
           placeholder={defaultTitle}
           className="text-lg font-bold bg-transparent border-b border-transparent hover:border-white/20 focus:border-violet-500 focus:outline-none py-0.5 min-w-0 flex-1 text-white placeholder-neutral-500 transition-colors truncate"
         />
-        <ExportDropdown
-          onExportAudio={handleExportAudio}
-          onExportVideo={handleExportVideo}
-          onExportSrt={handleExportSrt}
-          onExportJson={handleExportJson}
-          exportingAudio={exportingAudio}
-          exportingVideo={exportingVideo}
-          hasTranscripts={transcripts.length > 0}
-          hasVideo={hasVideo}
-        />
+        {canCaptureVideo && (
+          <Button
+            type="button"
+            onClick={toggleVideoCapture}
+            variant={isCapturingVideo ? "danger" : "secondary"}
+            size="sm"
+            aria-pressed={isRecording ? isCapturingVideo : enableVideoCapture}
+            title={
+              isRecording
+                ? isCapturingVideo
+                  ? "Stop video capture"
+                  : `Start ${sourceLabel.toLowerCase()} video capture`
+                : `Toggle video capture (${sourceLabel})`
+            }
+            className={`shrink-0 !px-3.5 !py-2 !rounded-xl text-xs font-bold border whitespace-nowrap ${
+              !isRecording && enableVideoCapture
+                ? "!bg-violet-600/20 !border-violet-500/50 !text-violet-200 hover:!bg-violet-600/30"
+                : ""
+            }`}
+          >
+            <span>{isCapturingVideo ? "⏹️" : sourceIcon}</span>
+            <span>
+              {isRecording
+                ? isCapturingVideo
+                  ? "Stop Video"
+                  : "Start Video"
+                : enableVideoCapture
+                  ? "Video: On"
+                  : "Video: Off"}
+            </span>
+          </Button>
+        )}
       </div>
 
       {streamError && (
@@ -232,20 +202,23 @@ export default function TranscriptPanel({
         </WarningBanner>
       )}
 
-      {/* Live Screen Preview Bar */}
+      {/* Live Video Preview Bar */}
       {isCapturingVideo && (
         <div className="px-4 sm:px-6 py-3 border-b border-white/10 bg-neutral-950/70 flex flex-col gap-2 shrink-0">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2">
               <span className="inline-block w-2 h-2 rounded-full bg-red-500 animate-pulse" />
               <span className="text-[0.6875rem] font-bold uppercase tracking-wider text-red-300">
-                Live Screen
+                Live Video
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-neutral-800 border border-white/10 text-[0.625rem] font-semibold text-neutral-300">
+                {sourceLabel}
               </span>
             </div>
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
-                onClick={captureScreenMoment}
+                onClick={captureVideoMoment}
                 className="px-2.5 py-1 rounded-lg bg-violet-600/20 hover:bg-violet-600/35 border border-violet-500/40 text-violet-200 text-xs font-semibold cursor-pointer transition-colors"
               >
                 📸 Capture Moment
@@ -256,13 +229,6 @@ export default function TranscriptPanel({
                 className="px-2.5 py-1 rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-white/10 text-neutral-300 text-xs font-semibold cursor-pointer transition-colors"
               >
                 {previewExpanded ? "Collapse" : "Expand"}
-              </button>
-              <button
-                type="button"
-                onClick={toggleScreenVideo}
-                className="px-2.5 py-1 rounded-lg bg-red-950/60 hover:bg-red-900/70 border border-red-500/30 text-red-200 text-xs font-semibold cursor-pointer transition-colors"
-              >
-                Stop Screen
               </button>
             </div>
           </div>
@@ -280,8 +246,8 @@ export default function TranscriptPanel({
         </div>
       )}
 
-      {/* Screen Moments Strip */}
-      <ScreenFrameStrip
+      {/* Video Moments Strip */}
+      <VideoFrameStrip
         frames={videoFrames}
         onSelectFrame={setLightboxFrame}
       />
@@ -309,7 +275,10 @@ export default function TranscriptPanel({
                 onPlaySegment={handleTranscriptClick}
                 nearestFrame={
                   videoFrames.length > 0
-                    ? findNearestFrame(videoFrames, transcript.startTimestamp)
+                    ? findNearestFrame(videoFrames, transcript.startTimestamp, {
+                        endTimestampMs: transcript.endTimestamp,
+                        videoRanges,
+                      })
                     : undefined
                 }
                 onInspectFrame={setLightboxFrame}
@@ -336,10 +305,6 @@ export default function TranscriptPanel({
         streamHealth={streamHealth}
         isReconnecting={isReconnecting}
         keepAliveActive={keepAliveActive}
-        enableScreenVideo={enableScreenVideo}
-        isCapturingVideo={isCapturingVideo}
-        hasDisplayMedia={hasDisplayMedia}
-        onToggleScreenVideo={toggleScreenVideo}
       />
 
       {/* Frame Lightbox Modal */}

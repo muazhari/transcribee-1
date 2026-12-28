@@ -1,10 +1,12 @@
 import { createSlice, PayloadAction } from "@reduxjs/toolkit";
 import { Session, VideoFrame } from "../../services/db";
+import type { VideoTimeRange } from "../../services/videoCapture";
 
 export interface PersistenceState {
   sessions: Session[];
   activeSession: Session | null;
   videoFrames: VideoFrame[];
+  videoRanges: VideoTimeRange[];
   hasVideo: boolean;
 }
 
@@ -12,6 +14,7 @@ const initialState: PersistenceState = {
   sessions: [],
   activeSession: null,
   videoFrames: [],
+  videoRanges: [],
   hasVideo: false,
 };
 
@@ -28,6 +31,7 @@ export const persistenceSlice = createSlice({
       state.activeSession = action.payload;
       if (prevId !== nextId) {
         state.videoFrames = [];
+        state.videoRanges = [];
         state.hasVideo = false;
       }
       if (action.payload) {
@@ -43,6 +47,7 @@ export const persistenceSlice = createSlice({
       if (state.activeSession?.id === action.payload) {
         state.activeSession = null;
         state.videoFrames = [];
+        state.videoRanges = [];
         state.hasVideo = false;
       }
     },
@@ -55,6 +60,28 @@ export const persistenceSlice = createSlice({
       if (!state.videoFrames.some((f) => f.id === action.payload.id)) {
         state.videoFrames.push(action.payload);
         state.videoFrames.sort((a, b) => a.timestamp - b.timestamp);
+      }
+    },
+    setSessionVideoRanges: (state, action: PayloadAction<VideoTimeRange[]>) => {
+      state.videoRanges = [...action.payload].sort(
+        (a, b) => a.startTimestamp - b.startTimestamp,
+      );
+    },
+    startSessionVideoRange: (state, action: PayloadAction<number>) => {
+      state.videoRanges.push({
+        startTimestamp: action.payload,
+        endTimestamp: Infinity,
+      });
+    },
+    endSessionVideoRange: (state, action: PayloadAction<number>) => {
+      for (let i = state.videoRanges.length - 1; i >= 0; i--) {
+        if (state.videoRanges[i].endTimestamp === Infinity) {
+          state.videoRanges[i].endTimestamp = Math.max(
+            state.videoRanges[i].startTimestamp,
+            action.payload,
+          );
+          break;
+        }
       }
     },
     setSessionHasVideo: (state, action: PayloadAction<boolean>) => {
@@ -70,6 +97,9 @@ export const {
   removeSessionFromList,
   setSessionVideoFrames,
   addSessionVideoFrame,
+  setSessionVideoRanges,
+  startSessionVideoRange,
+  endSessionVideoRange,
   setSessionHasVideo,
 } = persistenceSlice.actions;
 export default persistenceSlice.reducer;

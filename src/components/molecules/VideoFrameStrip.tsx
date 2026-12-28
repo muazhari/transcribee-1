@@ -4,7 +4,7 @@ import React, { useState } from "react";
 import { VideoFrame } from "../../lib/services/db";
 import { formatMsToTime } from "../../lib/utils/transcriptUtils";
 
-interface ScreenFrameStripProps {
+interface VideoFrameStripProps {
   frames: VideoFrame[];
   activeFrameId?: string | null;
   onSelectFrame: (frame: VideoFrame) => void;
@@ -12,13 +12,13 @@ interface ScreenFrameStripProps {
   defaultCollapsed?: boolean;
 }
 
-export default function ScreenFrameStrip({
+export default function VideoFrameStrip({
   frames,
   activeFrameId = null,
   onSelectFrame,
   onInspectFrame,
   defaultCollapsed = false,
-}: ScreenFrameStripProps) {
+}: VideoFrameStripProps) {
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
 
   if (frames.length === 0) return null;
@@ -33,7 +33,7 @@ export default function ScreenFrameStrip({
       >
         <span className="flex items-center gap-2">
           <span>🖼️</span>
-          <span>Screen Moments ({frames.length})</span>
+          <span>Video Moments ({frames.length})</span>
         </span>
         <span className="text-[0.625rem] text-neutral-500">
           {collapsed ? "▼ Show" : "▲ Hide"}
@@ -57,13 +57,13 @@ export default function ScreenFrameStrip({
                 <button
                   type="button"
                   onClick={() => onSelectFrame(frame)}
-                  aria-label={`Screen moment at ${timeLabel}`}
+                  aria-label={`Video moment at ${timeLabel}`}
                   className="w-full h-full block cursor-pointer focus:outline-none"
                 >
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
                     src={frame.dataUrl}
-                    alt={`Screen capture at ${timeLabel}`}
+                    alt={`Video moment at ${timeLabel}`}
                     className="w-full h-full object-cover bg-neutral-900"
                   />
                 </button>
@@ -85,7 +85,7 @@ export default function ScreenFrameStrip({
                       e.stopPropagation();
                       onInspectFrame(frame);
                     }}
-                    aria-label={`Inspect screen moment at ${timeLabel}`}
+                    aria-label={`Inspect video moment at ${timeLabel}`}
                     title="Inspect frame"
                     className="absolute top-1 right-1 px-1.5 py-0.5 rounded bg-black/75 hover:bg-violet-600 text-white text-[0.625rem] opacity-80 group-hover:opacity-100 transition-opacity cursor-pointer"
                   >

@@ -14,7 +14,7 @@ import {
   MAX_CHAT_VIDEO_FRAMES,
   selectContextFrames,
   TOKENS_PER_VIDEO_FRAME,
-} from "../lib/services/screenVideo";
+} from "../lib/services/videoCapture";
 import { formatMsToTime } from "../lib/utils/transcriptUtils";
 import {
   appendChatMessage,
@@ -33,6 +33,13 @@ import {
 } from "@/lib/utils/exportUtils";
 
 type ChatTurn = { role: "user" | "assistant"; content: string };
+
+interface PastedImage {
+  id: string;
+  dataUrl: string;
+}
+
+const MAX_PASTED_IMAGES = 5;
 
 // Smart FIFO: drop the oldest transcript segments (whole speaker turns), then the oldest chat
 // messages, until the prompt fits under the token limit. Only affects the prompt, never stored data.
@@ -113,7 +120,8 @@ export default function ChatPanel({
 
   const [question, setQuestion] = useState("");
   const [streamedResponse, setStreamedResponse] = useState("");
-  const [includeScreenContext, setIncludeScreenContext] = useState(true);
+  const [includeVideoContext, setIncludeVideoContext] = useState(true);
+  const [pastedImages, setPastedImages] = useState<PastedImage[]>([]);
   const containerRef = useRef<HTMLDivElement>(null);
 
   // Auto-scroll chat history
@@ -137,16 +145,17 @@ export default function ChatPanel({
 
   const contextFrames = useMemo(() => {
     const base =
-      includeScreenContext && videoFrames.length > 0
+      includeVideoContext && videoFrames.length > 0
         ? selectContextFrames(videoFrames, MAX_CHAT_VIDEO_FRAMES)
         : [];
     if (pinnedFrame && !base.some((f) => f.id === pinnedFrame.id)) {
       return [...base, pinnedFrame].sort((a, b) => a.timestamp - b.timestamp);
     }
     return base;
-  }, [includeScreenContext, videoFrames, pinnedFrame]);
+  }, [includeVideoContext, videoFrames, pinnedFrame]);
 
-  const videoFrameTokens = contextFrames.length * TOKENS_PER_VIDEO_FRAME;
+  const imageTokens =
+    (contextFrames.length + pastedImages.length) * TOKENS_PER_VIDEO_FRAME;
 
   const tokenLimit =
     GEMINI_MODELS[config.aiModel] ?? GEMINI_MODELS[DEFAULT_GEMINI_MODEL];
@@ -157,7 +166,7 @@ export default function ChatPanel({
     chatHistoryCharLength +
     1 +
     question.length;
-  const tokenCount = Math.ceil(totalChars / 4) + videoFrameTokens;
+  const tokenCount = Math.ceil(totalChars / 4) + imageTokens;
   const tokenPct = (tokenCount / tokenLimit) * 100;
   const tokenLimitExceeded = tokenPct >= 85;
   const tokenLimitTruncated = tokenPct >= 100;
@@ -166,9 +175,10 @@ export default function ChatPanel({
   const activeSessionIdRef = useRef<string | undefined>(activeSession?.id);
   const clearGenRef = useRef(0);
 
-  // Sync ref and abort in-flight stream when switching sessions or unmounting
+  // Sync ref, clear transient pasted images, and abort in-flight stream when switching sessions
   useEffect(() => {
     activeSessionIdRef.current = activeSession?.id;
+    Promise.resolve().then(() => setPastedImages([]));
     return () => {
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
@@ -184,8 +194,49 @@ export default function ChatPanel({
     }
   };
 
+  const handlePaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const clipboard = e.clipboardData;
+    if (!clipboard) return;
+
+    const imageFiles: File[] = [];
+    if (clipboard.items && clipboard.items.length > 0) {
+      for (const item of Array.from(clipboard.items)) {
+        if (item.kind === "file" && item.type.startsWith("image/")) {
+          const file = item.getAsFile();
+          if (file) imageFiles.push(file);
+        }
+      }
+    }
+    if (imageFiles.length === 0 && clipboard.files && clipboard.files.length > 0) {
+      for (const file of Array.from(clipboard.files)) {
+        if (file.type.startsWith("image/")) {
+          imageFiles.push(file);
+        }
+      }
+    }
+    if (imageFiles.length === 0) return;
+
+    e.preventDefault();
+    const remaining = Math.max(0, MAX_PASTED_IMAGES - pastedImages.length);
+    const toRead = imageFiles.slice(0, remaining);
+    for (const file of toRead) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result !== "string") return;
+        const dataUrl = reader.result;
+        setPastedImages((prev) =>
+          prev.length >= MAX_PASTED_IMAGES
+            ? prev
+            : [...prev, { id: crypto.randomUUID(), dataUrl }],
+        );
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
   const handleAsk = async (queryText: string) => {
-    if (!queryText.trim()) return;
+    const trimmed = queryText.trim();
+    if (!trimmed && pastedImages.length === 0) return;
     if (!activeSession) {
       alert("No active session loaded.");
       return;
@@ -201,9 +252,19 @@ export default function ChatPanel({
     abortControllerRef.current = controller;
 
     const framesToSend = contextFrames;
+    const imagesToSend = pastedImages.map((img) => img.dataUrl);
+    const displayText = trimmed || "Please analyze the attached image(s).";
+
     setQuestion("");
+    setPastedImages([]);
     onClearPinnedFrame?.();
-    dispatch(appendChatMessage({ role: "user", content: queryText }));
+    dispatch(
+      appendChatMessage({
+        role: "user",
+        content: displayText,
+        ...(imagesToSend.length > 0 ? { images: imagesToSend } : {}),
+      }),
+    );
     dispatch(setLoading(true));
     setStreamedResponse("");
 
@@ -211,9 +272,9 @@ export default function ChatPanel({
     const fitted = fitToTokenLimit(
       transcripts,
       chatHistory,
-      queryText,
+      displayText,
       tokenLimit,
-      framesToSend.length * TOKENS_PER_VIDEO_FRAME,
+      (framesToSend.length + imagesToSend.length) * TOKENS_PER_VIDEO_FRAME,
     );
     const contextText =
       generateSrtContent(fitted.transcripts) ||
@@ -228,7 +289,7 @@ export default function ChatPanel({
           thinkingLevel: config.aiThinkingLevel ?? DEFAULT_GEMINI_THINKING_LEVEL,
           context: contextText,
           chatHistory: fitted.chatHistory,
-          question: queryText,
+          question: displayText,
           videoFrames:
             framesToSend.length > 0
               ? framesToSend.map((f) => ({
@@ -236,6 +297,8 @@ export default function ChatPanel({
                   dataUrl: f.dataUrl,
                 }))
               : undefined,
+          attachedImages:
+            imagesToSend.length > 0 ? imagesToSend : undefined,
           signal: controller.signal,
         },
         (chunk) => {
@@ -257,9 +320,10 @@ export default function ChatPanel({
       await db.saveChatPair({
         id: crypto.randomUUID(),
         sessionId,
-        question: queryText,
+        question: displayText,
         answer: result,
         timestamp: new Date(),
+        ...(imagesToSend.length > 0 ? { images: imagesToSend } : {}),
       });
     } catch (error: unknown) {
       if (clearGenRef.current !== clearGen) return;
@@ -274,9 +338,10 @@ export default function ChatPanel({
           const chat = {
             id: crypto.randomUUID(),
             sessionId,
-            question: queryText,
+            question: displayText,
             answer: `${currentResponse} *(Chat cancelled)*`,
             timestamp: new Date(),
+            ...(imagesToSend.length > 0 ? { images: imagesToSend } : {}),
           };
           if (isSameSession) {
             dispatch(
@@ -320,6 +385,7 @@ export default function ChatPanel({
     clearGenRef.current++;
     handleCancel();
     setStreamedResponse("");
+    setPastedImages([]);
     dispatch(setLoading(false));
     dispatch(clearChatHistory());
     if (activeSession) {
@@ -331,9 +397,7 @@ export default function ChatPanel({
     "Summarize this transcript",
     "What are the main action items?",
     "Compare what each speaker said",
-    ...(videoFrames.length > 0
-      ? ["Explain what was shown on screen"]
-      : []),
+    ...(videoFrames.length > 0 ? ["Explain what was shown in the video"] : []),
   ];
 
   if (!activeSession) {
@@ -348,45 +412,46 @@ export default function ChatPanel({
     );
   }
 
+  const canSend = Boolean(question.trim() || pastedImages.length > 0);
+
   return (
     <div className="w-full min-w-0 h-full bg-neutral-950 lg:border-l border-white/10 flex flex-col text-white">
-      {/* Header */}
-      <div className="px-6 pt-5 pb-4 border-b border-white/10 flex flex-row gap-3">
-        {/* Token capacity meter */}
-        <TokenMeter tokenCount={tokenCount} tokenLimit={tokenLimit} />
+      {/* Header: Token Load + Video Context + Clear */}
+      <div className="px-6 pt-5 pb-4 border-b border-white/10 flex flex-col gap-2.5">
+        <div className="flex flex-row items-center gap-3">
+          <TokenMeter tokenCount={tokenCount} tokenLimit={tokenLimit} />
+          {chatHistory.length > 0 && (
+            <Button onClick={handleClear} variant="clear" size="none">
+              Clear
+            </Button>
+          )}
+        </div>
 
-        {chatHistory.length > 0 && (
-          <Button onClick={handleClear} variant="clear" size="none">
-            Clear
-          </Button>
+        {videoFrames.length > 0 && (
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              aria-pressed={includeVideoContext}
+              onClick={() => setIncludeVideoContext((prev) => !prev)}
+              className={`flex items-center gap-2 text-xs font-semibold px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
+                includeVideoContext
+                  ? "bg-violet-600/20 border-violet-500/40 text-violet-200 hover:bg-violet-600/30"
+                  : "bg-neutral-900 border-white/10 text-neutral-400 hover:text-white"
+              }`}
+            >
+              <span>🎬</span>
+              <span>Video Context</span>
+              <span className="text-[0.625rem] px-1.5 py-0.5 rounded-full bg-black/30 font-mono">
+                {includeVideoContext
+                  ? videoFrames.length > MAX_CHAT_VIDEO_FRAMES
+                    ? `${Math.min(videoFrames.length, MAX_CHAT_VIDEO_FRAMES)} / ${videoFrames.length} frames`
+                    : `${videoFrames.length} ${videoFrames.length === 1 ? "frame" : "frames"}`
+                  : "Off"}
+              </span>
+            </button>
+          </div>
         )}
       </div>
-
-      {/* Screen Context Toggle Bar */}
-      {videoFrames.length > 0 && (
-        <div className="px-6 py-2 border-b border-white/10 bg-neutral-900/50 flex items-center justify-between gap-2">
-          <button
-            type="button"
-            aria-pressed={includeScreenContext}
-            onClick={() => setIncludeScreenContext((prev) => !prev)}
-            className={`flex items-center gap-2 text-xs font-semibold px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
-              includeScreenContext
-                ? "bg-violet-600/20 border-violet-500/40 text-violet-200 hover:bg-violet-600/30"
-                : "bg-neutral-900 border-white/10 text-neutral-400 hover:text-white"
-            }`}
-          >
-            <span>🖥️</span>
-            <span>Screen Context</span>
-            <span className="text-[0.625rem] px-1.5 py-0.5 rounded-full bg-black/30 font-mono">
-              {includeScreenContext
-                ? videoFrames.length > MAX_CHAT_VIDEO_FRAMES
-                  ? `${Math.min(videoFrames.length, MAX_CHAT_VIDEO_FRAMES)} / ${videoFrames.length} frames`
-                  : `${videoFrames.length} ${videoFrames.length === 1 ? "frame" : "frames"}`
-                : "Off"}
-            </span>
-          </button>
-        </div>
-      )}
 
       {/* Warnings & Notices */}
       {tokenLimitTruncated && (
@@ -438,7 +503,12 @@ export default function ChatPanel({
 
         {/* Message sequence */}
         {chatHistory.map((msg, i) => (
-          <ChatMessage key={i} role={msg.role} content={msg.content} />
+          <ChatMessage
+            key={i}
+            role={msg.role}
+            content={msg.content}
+            images={msg.images}
+          />
         ))}
 
         {/* Streaming text container */}
@@ -456,25 +526,58 @@ export default function ChatPanel({
 
       {/* Input */}
       <div className="p-4 border-t border-white/10 bg-neutral-950 flex flex-col gap-2">
-        {pinnedFrame && (
-          <div className="flex items-center gap-2.5 p-2 rounded-lg bg-neutral-900 border border-violet-500/30">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={pinnedFrame.dataUrl}
-              alt={`Pinned screen at ${formatMsToTime(pinnedFrame.timestamp)}`}
-              className="w-14 aspect-video object-cover rounded border border-white/10 shrink-0"
-            />
-            <span className="text-xs text-violet-200 font-medium truncate flex-1">
-              Pinned screen @ {formatMsToTime(pinnedFrame.timestamp)}
-            </span>
-            <button
-              type="button"
-              onClick={() => onClearPinnedFrame?.()}
-              aria-label="Remove pinned screen"
-              className="text-neutral-400 hover:text-white text-xs px-1.5 py-0.5 rounded hover:bg-white/10 cursor-pointer"
-            >
-              ✕
-            </button>
+        {(pinnedFrame || pastedImages.length > 0) && (
+          <div className="flex flex-col gap-2">
+            {pinnedFrame && (
+              <div className="flex items-center gap-2.5 p-2 rounded-lg bg-neutral-900 border border-violet-500/30">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={pinnedFrame.dataUrl}
+                  alt={`Pinned frame at ${formatMsToTime(pinnedFrame.timestamp)}`}
+                  className="w-14 aspect-video object-cover rounded border border-white/10 shrink-0"
+                />
+                <span className="text-xs text-violet-200 font-medium truncate flex-1">
+                  Pinned frame @ {formatMsToTime(pinnedFrame.timestamp)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onClearPinnedFrame?.()}
+                  aria-label="Remove pinned frame"
+                  className="text-neutral-400 hover:text-white text-xs px-1.5 py-0.5 rounded hover:bg-white/10 cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+            {pastedImages.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {pastedImages.map((img) => (
+                  <div
+                    key={img.id}
+                    className="relative w-16 h-12 rounded-lg overflow-hidden border border-violet-500/40 bg-neutral-900 shrink-0"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={img.dataUrl}
+                      alt="Pasted attachment"
+                      className="w-full h-full object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPastedImages((prev) =>
+                          prev.filter((item) => item.id !== img.id),
+                        )
+                      }
+                      aria-label="Remove attached image"
+                      className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/80 hover:bg-red-600 text-white text-[0.5625rem] flex items-center justify-center cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
         <form
@@ -492,6 +595,7 @@ export default function ChatPanel({
             type="text"
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
+            onPaste={handlePaste}
             disabled={!activeSession || isLoading}
             variant="dark"
             className="!px-4 !py-3 !text-sm flex-1"
@@ -512,7 +616,7 @@ export default function ChatPanel({
           ) : (
             <Button
               type="submit"
-              disabled={!activeSession || !question.trim()}
+              disabled={!activeSession || !canSend}
               variant="primary"
               size="none"
               className="!p-3 !rounded-lg shrink-0"

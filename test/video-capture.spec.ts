@@ -6,8 +6,8 @@ import fs from "fs";
 const TINY_JPEG_DATA_URL =
   "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==";
 
-test.describe("Screen Video Suite", () => {
-  test("toggles Screen Video in Settings and RecordingControls, and hides when display media is unavailable", async ({
+test.describe("Video Capture Suite", () => {
+  test("provides a single Video toggle in the Live header and source selector in Settings (no duplicate in Settings or RecordingControls)", async ({
     page,
   }) => {
     await setupMockEnvironment(page, { seedConfig: true });
@@ -15,12 +15,13 @@ test.describe("Screen Video Suite", () => {
 
     await page.getByRole("button", { name: "+ New Session" }).click();
 
-    // Quick toggle in RecordingControls
-    const toggleBtn = page.getByRole("button", { name: /Screen: Off/i });
+    // Exactly one Video toggle button in the Live view
+    const toggleBtn = page.getByRole("button", { name: /Video: Off/i });
     await expect(toggleBtn).toBeVisible();
+    await expect(page.getByRole("button", { name: /Video:/i })).toHaveCount(1);
     await toggleBtn.click();
     await expect(
-      page.getByRole("button", { name: /Screen: On/i }),
+      page.getByRole("button", { name: /Video: On/i }),
     ).toBeVisible();
 
     await expect
@@ -28,53 +29,92 @@ test.describe("Screen Video Suite", () => {
         page.evaluate(
           () =>
             JSON.parse(localStorage.getItem("transcribee:config") || "{}")
-              .enableScreenVideo,
+              .enableVideoCapture,
         ),
       )
       .toBe(true);
 
-    // Disable via Settings Drawer
+    // Settings has Video Capture Source select and NO redundant enable checkbox
     await page.locator('button[title="Open Settings"]').click();
-    const screenCheckbox = page.locator('input[name="enableScreenVideo"]');
-    await expect(screenCheckbox).toBeChecked();
-    await screenCheckbox.uncheck();
+    await expect(page.locator('input[name="enableScreenVideo"]')).toHaveCount(0);
+    const sourceSelect = page.locator('select[name="videoCaptureSource"]');
+    await expect(sourceSelect).toHaveValue("screen");
+    await sourceSelect.selectOption("camera");
     await page.getByRole("button", { name: "Save", exact: true }).click();
 
-    await expect(
-      page.getByRole("button", { name: /Screen: Off/i }),
-    ).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            JSON.parse(localStorage.getItem("transcribee:config") || "{}")
+              .videoCaptureSource,
+        ),
+      )
+      .toBe("camera");
   });
 
-  test("hides quick Screen Video toggle and disables Settings checkbox when display media is unsupported", async ({
+  test("captures camera video via getUserMedia when source is set to camera", async ({
     page,
   }) => {
     await setupMockEnvironment(page, {
-      seedConfig: true,
-      disableDisplayMedia: true,
-    });
-    await page.goto("/");
-
-    await page.getByRole("button", { name: "+ New Session" }).click();
-    await expect(page.getByRole("button", { name: /Screen:/i })).toHaveCount(0);
-
-    await page.locator('button[title="Open Settings"]').click();
-    await expect(
-      page.locator('input[name="enableScreenVideo"]'),
-    ).toBeDisabled();
-  });
-
-  test("captures live screen preview, manual snapshots, lightbox context, and stops screen share independently of audio", async ({
-    page,
-  }) => {
-    await setupMockEnvironment(page, {
-      seedConfig: { enableScreenVideo: true, audioRouting: "mic-only" },
+      seedConfig: {
+        enableVideoCapture: true,
+        videoCaptureSource: "camera",
+        audioRouting: "mic-only",
+      },
     });
     await page.goto("/");
 
     await page.getByRole("button", { name: "+ New Session" }).click();
     await page.getByRole("button", { name: /🎙️ Start Recording/i }).click();
     await expect(page.getByText("GOOD", { exact: true })).toBeVisible();
-    await expect(page.getByText("Live Screen")).toBeVisible();
+    await expect(page.getByText("Live Video")).toBeVisible();
+    await expect(page.getByText("Camera", { exact: true })).toBeVisible();
+
+    const calls = await page.evaluate(() => ({
+      camera: (window as any).__cameraMediaCalls,
+      display: (window as any).__displayMediaCalls,
+    }));
+    expect(calls).toEqual({ camera: 1, display: 0 });
+
+    await page.getByRole("button", { name: /⏹️ Stop Recording/i }).click();
+  });
+
+  test("hides Video toggle in header when selected screen source is unsupported and allows switching to camera", async ({
+    page,
+  }) => {
+    await setupMockEnvironment(page, {
+      seedConfig: { videoCaptureSource: "screen" },
+      disableDisplayMedia: true,
+    });
+    await page.goto("/");
+
+    await page.getByRole("button", { name: "+ New Session" }).click();
+    await expect(page.getByRole("button", { name: /Video:/i })).toHaveCount(0);
+
+    await page.locator('button[title="Open Settings"]').click();
+    const screenOption = page.locator(
+      'select[name="videoCaptureSource"] option[value="screen"]',
+    );
+    await expect(screenOption).toBeDisabled();
+  });
+
+  test("captures live video preview, manual snapshots, lightbox without redundant timestamps, and exports WebM with and without subtitles", async ({
+    page,
+  }) => {
+    await setupMockEnvironment(page, {
+      seedConfig: {
+        enableVideoCapture: true,
+        videoCaptureSource: "screen",
+        audioRouting: "mic-only",
+      },
+    });
+    await page.goto("/");
+
+    await page.getByRole("button", { name: "+ New Session" }).click();
+    await page.getByRole("button", { name: /🎙️ Start Recording/i }).click();
+    await expect(page.getByText("GOOD", { exact: true })).toBeVisible();
+    await expect(page.getByText("Live Video")).toBeVisible();
 
     // Verify live preview video has active srcObject
     const hasSrcObject = await page.evaluate(() => {
@@ -83,34 +123,41 @@ test.describe("Screen Video Suite", () => {
     });
     expect(hasSrcObject).toBe(true);
 
-    // Wait briefly for initial frame capture and draw a second slide
     await expect(
-      page.getByRole("button", { name: /Screen Moments \(1\)/i }),
+      page.getByRole("button", { name: /Video Moments \(1\)/i }),
     ).toBeVisible({ timeout: 5000 });
 
     await page.evaluate(() => {
-      (window as any).__drawMockScreen?.("Screen 2: Architecture", "#065f46");
+      (window as any).__drawMockScreen?.("Slide 2: Architecture", "#065f46");
     });
     await page.waitForTimeout(150);
     await page.getByRole("button", { name: /📸 Capture Moment/i }).click();
 
     await expect(
-      page.getByRole("button", { name: /Screen Moments \(2\)/i }),
+      page.getByRole("button", { name: /Video Moments \(2\)/i }),
     ).toBeVisible({ timeout: 5000 });
 
-    // Open Lightbox on the first captured moment
-    await page.getByRole("button", { name: /Screen moment at/i }).first().click();
-    const dialog = page.getByRole("dialog", { name: "Screen frame preview" });
+    // Open Lightbox on the first captured moment -> matching transcript supplies sole timestamp
+    await page.getByRole("button", { name: /Video moment at/i }).first().click();
+    const dialog = page.getByRole("dialog", { name: "Video frame preview" });
     await expect(dialog).toBeVisible();
     await expect(dialog.getByText("1 / 2")).toBeVisible();
     await expect(dialog.getByText("Hello world")).toBeVisible();
+    await expect(dialog.getByText("Speaker 1 · 0:00")).toBeVisible();
+    // Header has no separate duplicate timestamp badge when transcript excerpt is shown
+    await expect(
+      dialog.locator("span.bg-violet-600\\/30"),
+    ).toHaveCount(0);
+
     await dialog.getByRole("button", { name: "Next frame" }).click();
     await expect(dialog.getByText("2 / 2")).toBeVisible();
+    await dialog.getByRole("button", { name: "Previous frame" }).click();
+    await expect(dialog.getByText("1 / 2")).toBeVisible();
     await dialog.getByRole("button", { name: "Close frame preview" }).click();
 
-    // Stop screen share mid-recording while keeping audio recording active
-    await page.getByRole("button", { name: "Stop Screen", exact: true }).click();
-    await expect(page.getByText("Live Screen")).toBeHidden();
+    // Stop video via the single header button while keeping audio recording active
+    await page.getByRole("button", { name: /Stop Video/i }).click();
+    await expect(page.getByText("Live Video")).toBeHidden();
     await expect(
       page.getByRole("button", { name: /⏹️ Stop Recording/i }),
     ).toBeVisible();
@@ -143,12 +190,18 @@ test.describe("Screen Video Suite", () => {
     expect(counts.videoChunks).toBeGreaterThanOrEqual(1);
     expect(counts.videoFrames).toBeGreaterThanOrEqual(2);
 
-    // Export WebM and verify valid EBML header bytes
-    await page.getByRole("button", { name: "Export Menu" }).click();
+    // Go to Export tab -> export without subtitles
+    await page
+      .locator("div.hidden.lg\\:flex")
+      .getByRole("button", { name: /📥 Export/i })
+      .click();
     const downloadPromise = page.waitForEvent("download");
-    await page.getByRole("button", { name: /Screen Video \(\.webm\)/i }).click();
+    await page
+      .getByRole("button", { name: "Export Video (.webm)", exact: false })
+      .click();
     const download = await downloadPromise;
     expect(download.suggestedFilename()).toMatch(/\.webm$/);
+    expect(download.suggestedFilename()).not.toContain("-subtitled");
     const filePath = await download.path();
     const buf = fs.readFileSync(filePath!);
     expect(buf.length).toBeGreaterThan(4);
@@ -156,19 +209,39 @@ test.describe("Screen Video Suite", () => {
     expect(buf[1]).toBe(0x45);
     expect(buf[2]).toBe(0xdf);
     expect(buf[3]).toBe(0xa3);
+
+    // Export with burned-in subtitles
+    await page.getByRole("button", { name: "With Subtitles", exact: true }).click();
+    const subDownloadPromise = page.waitForEvent("download");
+    await page
+      .getByRole("button", { name: /Export Video \+ Subtitles \(\.webm\)/i })
+      .click();
+    const subDownload = await subDownloadPromise;
+    expect(subDownload.suggestedFilename()).toMatch(/-subtitled\.webm$/);
+    const subPath = await subDownload.path();
+    const subBuf = fs.readFileSync(subPath!);
+    expect(subBuf.length).toBeGreaterThan(4);
+    expect(subBuf[0]).toBe(0x1a);
+    expect(subBuf[1]).toBe(0x45);
+    expect(subBuf[2]).toBe(0xdf);
+    expect(subBuf[3]).toBe(0xa3);
   });
 
   test("shares a single getDisplayMedia call when speaker-only audio and screen video are both enabled", async ({
     page,
   }) => {
     await setupMockEnvironment(page, {
-      seedConfig: { enableScreenVideo: true, audioRouting: "speaker-only" },
+      seedConfig: {
+        enableVideoCapture: true,
+        videoCaptureSource: "screen",
+        audioRouting: "speaker-only",
+      },
     });
     await page.goto("/");
 
     await page.getByRole("button", { name: "+ New Session" }).click();
     await page.getByRole("button", { name: /🎙️ Start Recording/i }).click();
-    await expect(page.getByText("Live Screen")).toBeVisible();
+    await expect(page.getByText("Live Video")).toBeVisible();
 
     const displayCalls = await page.evaluate(
       () => (window as any).__displayMediaCalls,
@@ -178,11 +251,107 @@ test.describe("Screen Video Suite", () => {
     await page.getByRole("button", { name: /⏹️ Stop Recording/i }).click();
   });
 
-  test("supports synchronized video playback, view modes, captions, gap overlay, and frame seeking", async ({
+  test("only attaches video frame thumbnails to transcript blocks inside a video range", async ({
     page,
   }) => {
     await setupMockEnvironment(page, { seedConfig: true });
     await page.goto("/");
+
+    await seedDatabase(page, {
+      sessions: [
+        {
+          id: "sess-range-check",
+          createdAt: "2026-01-01T10:00:00.000Z",
+          title: "Range Check Session",
+        },
+      ],
+      transcripts: [
+        {
+          id: "tr-before",
+          sessionId: "sess-range-check",
+          speakerId: "1",
+          text: "Before video starts",
+          isFinal: true,
+          startTimestamp: 0,
+          endTimestamp: 2000,
+          duration: 2000,
+          language: "en",
+        },
+        {
+          id: "tr-during",
+          sessionId: "sess-range-check",
+          speakerId: "1",
+          text: "During video capture",
+          isFinal: true,
+          startTimestamp: 10000,
+          endTimestamp: 12000,
+          duration: 2000,
+          language: "en",
+        },
+        {
+          id: "tr-after",
+          sessionId: "sess-range-check",
+          speakerId: "1",
+          text: "After video ended",
+          isFinal: true,
+          startTimestamp: 20000,
+          endTimestamp: 22000,
+          duration: 2000,
+          language: "en",
+        },
+      ],
+      videoChunks: [
+        {
+          sessionId: "sess-range-check",
+          segmentId: "seg-only",
+          startTimestamp: 9000,
+          endTimestamp: 14000,
+        },
+      ],
+      videoFrames: [
+        {
+          id: "vf-during",
+          sessionId: "sess-range-check",
+          timestamp: 10000,
+          dataUrl: TINY_JPEG_DATA_URL,
+          width: 320,
+          height: 180,
+        },
+      ],
+    });
+    await page.reload();
+
+    await page.getByText("Range Check Session").click();
+
+    await expect(
+      page.locator("#transcript-card-tr-before button[aria-label^='View video moment']"),
+    ).toHaveCount(0);
+    await expect(
+      page.locator("#transcript-card-tr-during button[aria-label^='View video moment']"),
+    ).toHaveCount(1);
+    await expect(
+      page.locator("#transcript-card-tr-after button[aria-label^='View video moment']"),
+    ).toHaveCount(0);
+  });
+
+  test("supports Show/Hide toggle, removes redundant export/compact, and scrolls fully to bottom transcript in Playback", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 650 });
+    await setupMockEnvironment(page, { seedConfig: true });
+    await page.goto("/");
+
+    const manyTranscripts = Array.from({ length: 12 }, (_, i) => ({
+      id: `tv-${i + 1}`,
+      sessionId: "sess-video-play",
+      speakerId: String((i % 2) + 1),
+      text: i === 1 ? "Audio only discussion gap" : `Playback transcript line ${i + 1}`,
+      isFinal: true,
+      startTimestamp: i * 1000,
+      endTimestamp: (i + 1) * 1000,
+      duration: 1000,
+      language: "en",
+    }));
 
     await seedDatabase(page, {
       sessions: [
@@ -192,35 +361,12 @@ test.describe("Screen Video Suite", () => {
           title: "Video Playback Demo",
         },
       ],
-      transcripts: [
-        {
-          id: "tv-1",
-          sessionId: "sess-video-play",
-          speakerId: "1",
-          text: "Opening slide explanation",
-          isFinal: true,
-          startTimestamp: 0,
-          endTimestamp: 1000,
-          duration: 1000,
-          language: "en",
-        },
-        {
-          id: "tv-2",
-          sessionId: "sess-video-play",
-          speakerId: "2",
-          text: "Audio only discussion gap",
-          isFinal: true,
-          startTimestamp: 2000,
-          endTimestamp: 3500,
-          duration: 1500,
-          language: "en",
-        },
-      ],
+      transcripts: manyTranscripts,
       audioChunks: [
         {
           sessionId: "sess-video-play",
           startTimestamp: 0,
-          sampleLength: 64000, // 4s
+          sampleLength: 192000, // 12s
         },
       ],
       videoChunks: [
@@ -228,7 +374,7 @@ test.describe("Screen Video Suite", () => {
           sessionId: "sess-video-play",
           segmentId: "seg-1",
           startTimestamp: 0,
-          endTimestamp: 1500,
+          endTimestamp: 900,
         },
       ],
       videoFrames: [
@@ -244,7 +390,7 @@ test.describe("Screen Video Suite", () => {
         {
           id: "vf-2",
           sessionId: "sess-video-play",
-          timestamp: 1000,
+          timestamp: 500,
           dataUrl: TINY_JPEG_DATA_URL,
           width: 320,
           height: 180,
@@ -262,22 +408,21 @@ test.describe("Screen Video Suite", () => {
     const videoEl = page.locator("video");
     await expect(videoEl).toHaveAttribute("src", /^blob:/);
 
-    // Captions overlay visible by default for active transcript at t=0
+    // No compact/theater buttons and no .webm export button in Playback
+    await expect(page.getByRole("button", { name: "compact", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "theater", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /\.webm/i })).toHaveCount(0);
+
+    // Captions overlay toggle
     await expect(page.getByText("S1:")).toBeVisible();
-    await expect(page.getByRole("button", { name: "CC" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
     await page.getByRole("button", { name: "CC" }).click();
     await expect(page.getByText("S1:")).toBeHidden();
     await page.getByRole("button", { name: "CC" }).click();
 
-    // Theater & Hide view mode toggles
-    await page.getByRole("button", { name: "theater", exact: true }).click();
-    await expect(videoEl).toBeVisible();
-    await page.getByRole("button", { name: "hidden", exact: true }).click();
+    // Show / Hide video switch
+    await page.getByRole("button", { name: "Hide", exact: true }).click();
     await expect(videoEl).toHaveCount(0);
-    await page.getByRole("button", { name: "compact", exact: true }).click();
+    await page.getByRole("button", { name: "Show", exact: true }).click();
     await expect(videoEl).toBeVisible();
 
     // Speed change syncs to <video>
@@ -287,23 +432,20 @@ test.describe("Screen Video Suite", () => {
     );
     expect(videoRate).toBe(1.5);
 
-    // Seek to transcript inside audio-only gap (t=2.0s) -> shows gap overlay + Jump to video
+    // Scroll all the way to the very last transcript card on a short 650px viewport
+    const lastCard = page.locator("#transcript-card-tv-12");
+    await lastCard.scrollIntoViewIfNeeded();
+    await expect(lastCard).toBeInViewport();
+
+    // Gap overlay when seeking to transcript outside video range
+    await page.locator("#transcript-card-tv-2").scrollIntoViewIfNeeded();
     await page.locator("#transcript-card-tv-2").click();
-    await expect(page.getByText(/No screen video at/i)).toBeVisible();
+    await expect(page.getByText(/No video at/i)).toBeVisible();
     await page.getByRole("button", { name: /Jump to video/i }).click();
     await expect(videoEl).toHaveAttribute("src", /^blob:/);
-
-    // Click Screen Moments frame thumbnail to seek
-    await page
-      .getByRole("button", { name: "Screen moment at 0:01", exact: true })
-      .click();
-    const seekedAudioTime = await page
-      .locator("audio")
-      .evaluate((el: HTMLAudioElement) => el.currentTime);
-    expect(seekedAudioTime).toBeCloseTo(1, 0);
   });
 
-  test("sends multimodal inlineData frames to Gemini Chat, respects Screen Context toggle, and supports Ask AI pinning", async ({
+  test("moves Video Context into Token Load header, supports clipboard image paste, and sends multimodal inlineData", async ({
     page,
   }) => {
     await setupMockEnvironment(page, { seedConfig: true });
@@ -346,13 +488,14 @@ test.describe("Screen Video Suite", () => {
 
     await page.getByText("Multimodal Chat Session").click();
 
-    // Screen Context toggle visible with frame count
-    const ctxToggle = page.getByRole("button", { name: /Screen Context/i });
+    // Video Context toggle is in the same header container as Token Load
+    const tokenHeader = page.locator("div.border-b", { hasText: "Token Load" }).first();
+    const ctxToggle = tokenHeader.getByRole("button", { name: /Video Context/i });
     await expect(ctxToggle).toBeVisible();
     await expect(ctxToggle).toContainText("1 frame");
     await expect(ctxToggle).toHaveAttribute("aria-pressed", "true");
 
-    // 1. Send with Screen Context ON -> request includes inlineData + [Screen at ...]
+    // 1. Send with Video Context ON -> request includes inlineData + [Video frame at ...]
     await page
       .getByPlaceholder("Type your question...")
       .fill("What is on the slide?");
@@ -372,19 +515,40 @@ test.describe("Screen Video Suite", () => {
     ).toBe(true);
     expect(
       firstReqParts.some(
-        (p: any) => typeof p.text === "string" && p.text.includes("[Screen at"),
+        (p: any) =>
+          typeof p.text === "string" && p.text.includes("[Video frame at"),
       ),
     ).toBe(true);
 
-    // 2. Toggle Screen Context OFF -> text-only request
+    // 2. Toggle Video Context OFF -> paste image from clipboard -> sends pasted image!
     await ctxToggle.click();
     await expect(ctxToggle).toHaveAttribute("aria-pressed", "false");
     await expect(ctxToggle).toContainText("Off");
 
-    await page
-      .getByPlaceholder("Type your question...")
-      .fill("Summarize text only");
+    const input = page.getByPlaceholder("Type your question...");
+    await input.evaluate((el) => {
+      const byteString = atob(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+      );
+      const bytes = new Uint8Array(byteString.length);
+      for (let i = 0; i < byteString.length; i++) {
+        bytes[i] = byteString.charCodeAt(i);
+      }
+      const file = new File([bytes], "clipboard.png", { type: "image/png" });
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      const pasteEvent = new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: dt,
+      });
+      el.dispatchEvent(pasteEvent);
+    });
+
+    await expect(page.locator('img[alt="Pasted attachment"]')).toBeVisible();
+    await input.fill("Describe this pasted image");
     await page.getByRole("button", { name: "Send" }).click();
+
     await expect
       .poll(() =>
         page.evaluate(() => (window as any).__geminiRequests?.length ?? 0),
@@ -395,14 +559,19 @@ test.describe("Screen Video Suite", () => {
       const req = (window as any).__geminiRequests?.[1];
       return req?.contents?.flatMap((c: any) => c.parts ?? []) ?? [];
     });
-    expect(secondReqParts.some((p: any) => Boolean(p.inlineData))).toBe(false);
+    expect(
+      secondReqParts.some(
+        (p: any) => p.inlineData?.mimeType === "image/png" && p.inlineData?.data,
+      ),
+    ).toBe(true);
+    await expect(page.locator('img[alt="Attached image 1"]')).toBeVisible();
 
-    // 3. Pin frame from Lightbox via "Ask AI" even while global Screen Context is OFF
-    await page.getByRole("button", { name: /Screen moment at/i }).click();
-    const dialog = page.getByRole("dialog", { name: "Screen frame preview" });
+    // 3. Pin frame from Lightbox via "Ask AI" even while global Video Context is OFF
+    await page.getByRole("button", { name: /Video moment at/i }).click();
+    const dialog = page.getByRole("dialog", { name: "Video frame preview" });
     await dialog.getByRole("button", { name: /🤖 Ask AI/i }).click();
 
-    await expect(page.getByText(/Pinned screen @/i)).toBeVisible();
+    await expect(page.getByText(/Pinned frame @/i)).toBeVisible();
     await page
       .getByPlaceholder("Type your question...")
       .fill("Explain this pinned frame");
@@ -421,7 +590,7 @@ test.describe("Screen Video Suite", () => {
     expect(
       thirdReqParts.some((p: any) => p.inlineData?.mimeType === "image/jpeg"),
     ).toBe(true);
-    await expect(page.getByText(/Pinned screen @/i)).toBeHidden();
+    await expect(page.getByText(/Pinned frame @/i)).toBeHidden();
   });
 
   test("alerts when exporting video with no recording, and cleans up video stores on session delete", async ({
@@ -437,13 +606,15 @@ test.describe("Screen Video Suite", () => {
       alertMsg = d.message();
       await d.accept();
     });
-    await page.getByRole("button", { name: "Export Menu" }).click();
-    await page.getByRole("button", { name: /Screen Video \(\.webm\)/i }).click();
+    await page
+      .locator("div.hidden.lg\\:flex")
+      .getByRole("button", { name: /📥 Export/i })
+      .click();
+    await page.getByRole("button", { name: /Export Video \(\.webm\)/i }).click();
     await expect
       .poll(() => alertMsg)
-      .toBe("No screen video recorded for this session yet.");
+      .toBe("No video recorded for this session yet.");
 
-    // Seed session with video data, reload to verify persistence, then delete
     await seedDatabase(page, {
       sessions: [
         {
@@ -473,9 +644,10 @@ test.describe("Screen Video Suite", () => {
     });
     await page.reload();
 
-    const row = page.locator("div", { hasText: "Delete Video Session" }).filter({
-      has: page.locator('button[title="Delete session"]'),
-    }).last();
+    const row = page
+      .locator("div", { hasText: "Delete Video Session" })
+      .filter({ has: page.locator('button[title="Delete session"]') })
+      .last();
     await expect(row).toBeVisible();
 
     page.once("dialog", (d) => d.accept());
