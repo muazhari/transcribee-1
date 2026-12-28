@@ -35,16 +35,17 @@ flowchart TD
   - `chatContext` — `chatHistory` and `isLoading`.
   - `persistence` — `sessions` list and `activeSession`.
 - **Recording Orchestration (`src/lib/hooks/useRecordingSession.ts`):** Coordinates capture, Soniox socket, keep-alive, timestamp offsets across resumes/reconnects, mid-recording config/audio rerouting, and batched IndexedDB saves.
-- **Audio Capture & Playback (`src/lib/services/audioCapture.ts`):** Native-rate `AudioContext` + `AudioWorklet` downsampled via stateful linear interpolation to 16 kHz mono 16-bit PCM (`mic-only`, `speaker-only`, `mix`). Flushes ~1s PCM chunks to IndexedDB, plays ±800ms padded word slices (`playTokenAudio`), and encodes WAV blobs (`encodeWav`).
+- **Audio Capture & Playback (`src/lib/services/audioCapture.ts`):** Native-rate `AudioContext` + `AudioWorklet` downsampled via stateful linear interpolation to 16 kHz mono 16-bit PCM (`mic-only`, `speaker-only`, `mix`). Shares the display stream and mixed audio track with screen video capture when enabled, flushes ~1s PCM chunks to IndexedDB, plays ±800ms padded word slices (`playTokenAudio`), and encodes WAV blobs (`encodeWav`).
+- **Screen Video Capture (`src/lib/services/screenVideo.ts`, `ScreenFrameStrip.tsx`, `FrameLightboxModal.tsx`):** Optional `MediaRecorder` WebM recording (5s chunks) + automatic scene-change/periodic and manual JPEG keyframes (`videoChunks`, `videoFrames`). Reuses `AudioCaptureManager`'s display stream in `speaker-only`/`mix` modes to avoid double pickers, previews live with `Capture Moment` and independent stop, syncs playback (`compact`/`theater`/`hidden`, `CC` captions, PiP, fullscreen, gap overlay), attaches sampled or pinned frames to Gemini Chat, and exports `.webm` (plus `.jpg` frames from the lightbox).
 - **Live STT (`src/lib/services/soniox.ts`):** Direct WebSocket to `wss://stt-rt.soniox.com/transcribe-websocket` (`pcm_s16le`, 16 kHz mono) with diarization, language ID, endpoint detection, one-way/two-way translation, exponential-backoff reconnect (up to 8 attempts), and ~30s audio buffer.
 - **Background Resilience (`src/lib/services/keepAlive.ts`):** Screen Wake Lock, Media Session controls, inaudible looping WAV, Web Worker 1s sleep-wake ticker, and `visibilitychange` / `freeze` / `pagehide` / `online` recovery hooks.
 - **Gemini Chat (`src/lib/services/gemini.ts`, `src/components/ChatPanel.tsx`):** Streams via `ChatGoogleGenerativeAI` with `thinkingLevel` and `AbortController` cancel support, rendering Markdown + KaTeX. Estimates tokens (`chars / 4`) against 1M context: warns at ≥85% and non-destructively drops oldest prompt turns via `fitToTokenLimit` at ≥100%.
-- **Persistence & Export (`src/lib/services/db.ts`, `src/lib/utils/exportUtils.ts`):** Native IndexedDB (`TranscribeeDB`) with stores `sessions`, `transcripts`, `chatPairs`, and `audioChunks`. Exports `.wav`, `.srt`, and `.json`.
+- **Persistence & Export (`src/lib/services/db.ts`, `src/lib/utils/exportUtils.ts`):** Native IndexedDB (`TranscribeeDB` v2) with stores `sessions`, `transcripts`, `chatPairs`, `audioChunks`, `videoChunks`, and `videoFrames`. Exports `.wav`, `.webm`, `.srt`, `.json`, and `.jpg` keyframes.
 
 ## Config Defaults (`src/lib/store/slices/configSlice.ts`)
 
 Validated via Zod in `SettingsDrawer.tsx` (`sonioxApiKey` required; `googleApiKey` optional for STT, required for chat):
-`aiModel: "gemini-helium"`, `aiThinkingLevel: "low"`, `transcriptionModel: "stt-rt-v6"`, `languageHints: ["en", "id"]`, `enableEndpointDetection: true`, `enableLanguageIdentification: true`, `enableTranslation: false`, `translationMode: "two-way"` (`en` ↔ `id`, one-way target `"id"`), `audioRouting: "mic-only"`, `enableKeepAwake: true`.
+`aiModel: "gemini-helium"`, `aiThinkingLevel: "low"`, `transcriptionModel: "stt-rt-v6"`, `languageHints: ["en", "id"]`, `enableEndpointDetection: true`, `enableLanguageIdentification: true`, `enableTranslation: false`, `translationMode: "two-way"` (`en` ↔ `id`, one-way target `"id"`), `audioRouting: "mic-only"`, `enableKeepAwake: true`, `enableScreenVideo: false`.
 
 ## Testing (`test/`)
 
@@ -60,3 +61,11 @@ This version has breaking changes — APIs, conventions, and file structure may 
 This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
 
 <!-- END:nextjs-agent-rules -->
+
+<!-- BEGIN:nextjs-agent-upgrade -->
+
+## Next.js upgrade reminders
+
+Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
+
+<!-- END:nextjs-agent-upgrade -->

@@ -18,6 +18,13 @@ import transcriptionReducer, {
 import { Transcript } from "../src/lib/services/db";
 import { fitToTokenLimit } from "../src/components/ChatPanel";
 import { SonioxStreamClient } from "../src/lib/services/soniox";
+import {
+  compileVideoSegments,
+  computeFrameDiff,
+  findNearestFrame,
+  selectContextFrames,
+} from "../src/lib/services/screenVideo";
+import { VideoChunk, VideoFrame } from "../src/lib/services/db";
 
 function makeTranscript(
   id: string,
@@ -343,6 +350,103 @@ describe("getSessionTitle", () => {
     assert.ok(getSessionTitle({ title: "", createdAt }).startsWith("Session - "));
     assert.ok(
       getSessionTitle({ title: null, createdAt }).startsWith("Session - "),
+    );
+  });
+});
+
+describe("screenVideo helpers", () => {
+  test("compileVideoSegments groups multi-chunk takes by segmentId and sorts chronologically", async () => {
+    const chunks: VideoChunk[] = [
+      {
+        id: 2,
+        sessionId: "sess-1",
+        segmentId: "seg-b",
+        startTimestamp: 5000,
+        endTimestamp: 8000,
+        mimeType: "video/webm",
+        data: new Blob(["b1"], { type: "video/webm" }),
+      },
+      {
+        id: 1,
+        sessionId: "sess-1",
+        segmentId: "seg-a",
+        startTimestamp: 0,
+        endTimestamp: 2000,
+        mimeType: "video/webm",
+        data: new Blob(["a1"], { type: "video/webm" }),
+      },
+      {
+        id: 3,
+        sessionId: "sess-1",
+        segmentId: "seg-a",
+        startTimestamp: 0,
+        endTimestamp: 4000,
+        mimeType: "video/webm",
+        data: new Blob(["a2"], { type: "video/webm" }),
+      },
+    ];
+    const segments = compileVideoSegments(chunks);
+    assert.equal(segments.length, 2);
+    assert.equal(segments[0].segmentId, "seg-a");
+    assert.equal(segments[0].startTimestamp, 0);
+    assert.equal(segments[0].endTimestamp, 4000);
+    assert.equal(await segments[0].blob.text(), "a1a2");
+    assert.equal(segments[1].segmentId, "seg-b");
+    assert.equal(segments[1].endTimestamp, 8000);
+  });
+
+  test("computeFrameDiff detects identical, distinct, and mismatched buffers", () => {
+    const a = new Uint8ClampedArray([10, 10, 10, 255, 20, 20, 20, 255]);
+    const b = new Uint8ClampedArray([10, 10, 10, 255, 20, 20, 20, 255]);
+    const c = new Uint8ClampedArray([110, 110, 110, 255, 120, 120, 120, 255]);
+    assert.equal(computeFrameDiff(a, b), 0);
+    assert.ok(computeFrameDiff(a, c) > 99);
+    assert.equal(computeFrameDiff(a, new Uint8ClampedArray([1, 2, 3, 4])), 255);
+  });
+
+  test("selectContextFrames keeps manual frames and evenly samples auto frames", () => {
+    const frames: VideoFrame[] = Array.from({ length: 10 }, (_, i) => ({
+      id: `f-${i}`,
+      sessionId: "sess-1",
+      timestamp: i * 1000,
+      dataUrl: "data:image/jpeg;base64,AA==",
+      width: 320,
+      height: 180,
+      isManual: i === 2 || i === 7,
+    }));
+    const selected = selectContextFrames(frames, 4);
+    assert.equal(selected.length, 4);
+    assert.ok(selected.some((f) => f.id === "f-2"));
+    assert.ok(selected.some((f) => f.id === "f-7"));
+    for (let i = 1; i < selected.length; i++) {
+      assert.ok(selected[i].timestamp > selected[i - 1].timestamp);
+    }
+  });
+
+  test("findNearestFrame picks latest frame within lookahead window", () => {
+    const frames: VideoFrame[] = [
+      { id: "f1", sessionId: "s", timestamp: 1000, dataUrl: "", width: 1, height: 1 },
+      { id: "f2", sessionId: "s", timestamp: 5000, dataUrl: "", width: 1, height: 1 },
+    ];
+    assert.equal(findNearestFrame(frames, 500)?.id, "f1");
+    assert.equal(findNearestFrame(frames, 3000)?.id, "f1");
+    assert.equal(findNearestFrame(frames, 4500)?.id, "f2");
+    assert.equal(findNearestFrame(frames, 9000)?.id, "f2");
+    assert.equal(findNearestFrame([], 1000), undefined);
+  });
+
+  test("fitToTokenLimit accounts for extraTokens from attached screen frames", () => {
+    const t1 = makeTranscript("t1", { speakerId: "1", text: "A".repeat(400) });
+    const t2 = makeTranscript("t2", { speakerId: "2", text: "B".repeat(80) });
+    const withoutExtra = fitToTokenLimit([t1, t2], [], "q?", 220, 0);
+    assert.deepEqual(
+      withoutExtra.transcripts.map((t) => t.id),
+      ["t1", "t2"],
+    );
+    const withExtra = fitToTokenLimit([t1, t2], [], "q?", 220, 120);
+    assert.deepEqual(
+      withExtra.transcripts.map((t) => t.id),
+      ["t2"],
     );
   });
 });

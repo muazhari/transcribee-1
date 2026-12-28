@@ -34,8 +34,28 @@ export interface AudioChunk {
   data: Int16Array;
 }
 
+export interface VideoChunk {
+  id?: number;
+  sessionId: string;
+  segmentId: string;
+  startTimestamp: number; // session ms when this video segment started
+  endTimestamp: number; // session ms at end of this chunk
+  mimeType: string;
+  data: Blob;
+}
+
+export interface VideoFrame {
+  id: string;
+  sessionId: string;
+  timestamp: number; // session ms
+  dataUrl: string; // JPEG data URL ("data:image/jpeg;base64,...")
+  width: number;
+  height: number;
+  isManual?: boolean;
+}
+
 const DB_NAME = "TranscribeeDB";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 // Audio is stored in ~1s records; range queries look back this far.
 export const MAX_AUDIO_CHUNK_MS = 2000;
 
@@ -70,6 +90,16 @@ class TranscribeeDB {
           const audioStore = db.createObjectStore("audioChunks", { keyPath: "id", autoIncrement: true });
           audioStore.createIndex("sessionId", "sessionId", { unique: false });
           audioStore.createIndex("sessionId_startTimestamp", ["sessionId", "startTimestamp"], { unique: false });
+        }
+        if (!db.objectStoreNames.contains("videoChunks")) {
+          const videoStore = db.createObjectStore("videoChunks", { keyPath: "id", autoIncrement: true });
+          videoStore.createIndex("sessionId", "sessionId", { unique: false });
+          videoStore.createIndex("sessionId_segmentId", ["sessionId", "segmentId"], { unique: false });
+        }
+        if (!db.objectStoreNames.contains("videoFrames")) {
+          const frameStore = db.createObjectStore("videoFrames", { keyPath: "id" });
+          frameStore.createIndex("sessionId", "sessionId", { unique: false });
+          frameStore.createIndex("sessionId_timestamp", ["sessionId", "timestamp"], { unique: false });
         }
       };
 
@@ -140,11 +170,16 @@ class TranscribeeDB {
   async deleteSession(id: string): Promise<void> {
     const db = await this.getDB();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(["sessions", "transcripts", "chatPairs", "audioChunks"], "readwrite");
+      const tx = db.transaction(
+        ["sessions", "transcripts", "chatPairs", "audioChunks", "videoChunks", "videoFrames"],
+        "readwrite",
+      );
       tx.objectStore("sessions").delete(id);
       this.deleteByIndex(tx.objectStore("transcripts"), "sessionId", id);
       this.deleteByIndex(tx.objectStore("chatPairs"), "sessionId", id);
       this.deleteByIndex(tx.objectStore("audioChunks"), "sessionId", id);
+      this.deleteByIndex(tx.objectStore("videoChunks"), "sessionId", id);
+      this.deleteByIndex(tx.objectStore("videoFrames"), "sessionId", id);
       tx.oncomplete = () => {
         this.savedTranscriptsBySession.delete(id);
         resolve();
@@ -266,6 +301,34 @@ class TranscribeeDB {
     return chunks.filter(
       (chunk) => chunk.startTimestamp + chunk.data.length / 16 >= startTimestampMs,
     );
+  }
+
+  // --- Video Chunks ---
+  async saveVideoChunk(chunk: VideoChunk): Promise<void> {
+    const store = await this.getStore("videoChunks", "readwrite");
+    await this.req(store.put(chunk));
+  }
+
+  async getSessionVideoChunks(sessionId: string): Promise<VideoChunk[]> {
+    const chunks = await this.getByIndex<VideoChunk>("videoChunks", "sessionId", sessionId);
+    return chunks.sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
+  }
+
+  async hasVideoChunks(sessionId: string): Promise<boolean> {
+    const store = await this.getStore("videoChunks");
+    const count = await this.req(store.index("sessionId").count(sessionId));
+    return count > 0;
+  }
+
+  // --- Video Frames ---
+  async saveVideoFrame(frame: VideoFrame): Promise<void> {
+    const store = await this.getStore("videoFrames", "readwrite");
+    await this.req(store.put(frame));
+  }
+
+  async getVideoFrames(sessionId: string): Promise<VideoFrame[]> {
+    const frames = await this.getByIndex<VideoFrame>("videoFrames", "sessionId", sessionId);
+    return frames.sort((a, b) => a.timestamp - b.timestamp);
   }
 }
 

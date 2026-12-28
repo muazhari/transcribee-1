@@ -11,7 +11,7 @@ test.describe("Transcribee Core E2E Suite", () => {
 
     await page.locator('button[title="Open Settings"]').click();
     await expect(
-      page.getByRole("heading", { name: "System Configurations" }),
+      page.getByRole("heading", { name: "Settings" }),
     ).toBeVisible();
 
     await page
@@ -32,10 +32,10 @@ test.describe("Transcribee Core E2E Suite", () => {
     );
 
     await page.locator('select[name="audioRouting"]').selectOption("mic-only");
-    await page.getByRole("button", { name: "Save configurations" }).click();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
 
     await expect(
-      page.getByRole("heading", { name: "System Configurations" }),
+      page.getByRole("heading", { name: "Settings" }),
     ).toBeHidden();
 
     await expect
@@ -76,7 +76,7 @@ test.describe("Transcribee Core E2E Suite", () => {
     ).toBeVisible();
 
     const storedTranscripts = await page.evaluate(async () => {
-      const req = indexedDB.open("TranscribeeDB", 1);
+      const req = indexedDB.open("TranscribeeDB");
       const db = await new Promise<IDBDatabase>((res) => {
         req.onsuccess = () => res(req.result);
       });
@@ -182,7 +182,7 @@ test.describe("Transcribee Core E2E Suite", () => {
 
     // Verify offsetTimestamp in IndexedDB
     const secondSeg = await page.evaluate(async () => {
-      const req = indexedDB.open("TranscribeeDB", 1);
+      const req = indexedDB.open("TranscribeeDB");
       const db = await new Promise<IDBDatabase>((res) => {
         req.onsuccess = () => res(req.result);
       });

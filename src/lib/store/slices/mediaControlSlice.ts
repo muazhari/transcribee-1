@@ -5,6 +5,7 @@ export interface MediaControlState {
   streamHealth: "good" | "poor" | "none";
   isReconnecting: boolean;
   keepAliveActive: boolean;
+  isCapturingVideo: boolean;
   streamError: string | null;
 }
 
@@ -13,6 +14,7 @@ const initialState: MediaControlState = {
   streamHealth: "none",
   isReconnecting: false,
   keepAliveActive: false,
+  isCapturingVideo: false,
   streamError: null,
 };
 
@@ -31,6 +33,7 @@ export const mediaControlSlice = createSlice({
       state.streamHealth = "none";
       state.isReconnecting = false;
       state.keepAliveActive = false;
+      state.isCapturingVideo = false;
       state.streamError = action.payload ?? null;
     },
     setStreamHealth: (state, action: PayloadAction<"good" | "poor" | "none">) => {
@@ -54,6 +57,9 @@ export const mediaControlSlice = createSlice({
     setKeepAliveActive: (state, action: PayloadAction<boolean>) => {
       state.keepAliveActive = action.payload;
     },
+    setIsCapturingVideo: (state, action: PayloadAction<boolean>) => {
+      state.isCapturingVideo = action.payload;
+    },
   },
 });
 
@@ -64,5 +70,6 @@ export const {
   setStreamError,
   setIsReconnecting,
   setKeepAliveActive,
+  setIsCapturingVideo,
 } = mediaControlSlice.actions;
 export default mediaControlSlice.reducer;

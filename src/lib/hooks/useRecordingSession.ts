@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef } from "react";
 import { useAppDispatch, useAppSelector } from "../store/storeHooks";
 import { store } from "../store/store";
 import { db, Transcript } from "../services/db";
-import { ConfigState } from "../store/slices/configSlice";
+import { ConfigState, updateConfig } from "../store/slices/configSlice";
 import {
   updateTranscripts,
   commitLiveTranscripts,
@@ -14,8 +14,14 @@ import {
   setStreamError,
   setIsReconnecting,
   setKeepAliveActive,
+  setIsCapturingVideo,
 } from "../store/slices/mediaControlSlice";
+import {
+  addSessionVideoFrame,
+  setSessionHasVideo,
+} from "../store/slices/persistenceSlice";
 import { audioCaptureManager } from "../services/audioCapture";
+import { screenVideoManager } from "../services/screenVideo";
 import { sonioxStreamClient } from "../services/soniox";
 import { keepAliveManager } from "../services/keepAlive";
 
@@ -66,6 +72,7 @@ export function useRecordingSession(openSettings: () => void) {
   useEffect(() => {
     return () => {
       flushSave();
+      void screenVideoManager.stop();
       keepAliveManager.stop();
     };
   }, [flushSave]);
@@ -73,6 +80,8 @@ export function useRecordingSession(openSettings: () => void) {
   const stopRecordingWithError = useCallback(
     async (errorMessage?: string) => {
       isStartingRef.current = false;
+      // Stop screen video BEFORE audio so final MediaRecorder chunks flush before borrowed tracks close
+      await screenVideoManager.stop();
       await audioCaptureManager.stop();
       sonioxStreamClient.disconnect();
       await keepAliveManager.stop();
@@ -80,6 +89,34 @@ export function useRecordingSession(openSettings: () => void) {
       dispatch(stopRecordingState(errorMessage));
     },
     [dispatch, finalizeAndFlush],
+  );
+
+  const startScreenCapture = useCallback(
+    async (
+      sessionId: string,
+      offsetMs: number,
+      reuseDisplayStream: boolean,
+    ) => {
+      await screenVideoManager.start({
+        sessionId,
+        offsetTimestamp: offsetMs,
+        getTimestampMs: () => audioCaptureManager.getRecordedDurationMs(),
+        existingStream: reuseDisplayStream
+          ? audioCaptureManager.getDisplayStream()
+          : null,
+        audioTrack: audioCaptureManager.getMixedAudioTrack(),
+        onFrameCaptured: (frame) => {
+          dispatch(addSessionVideoFrame(frame));
+          dispatch(setSessionHasVideo(true));
+        },
+        onVideoEnded: () => {
+          dispatch(setIsCapturingVideo(false));
+        },
+      });
+      dispatch(setIsCapturingVideo(true));
+      dispatch(setSessionHasVideo(true));
+    },
+    [dispatch],
   );
 
   const stopRecording = useCallback(
@@ -120,7 +157,28 @@ export function useRecordingSession(openSettings: () => void) {
                   (pcmData) => sonioxStreamClient.sendAudio(pcmData),
                   offsetTimestamp,
                   handleTrackEnded,
+                  config.enableScreenVideo,
                 )
+                .then(async () => {
+                  if (!config.enableScreenVideo) return;
+                  try {
+                    await startScreenCapture(
+                      activeSession.id,
+                      offsetTimestamp,
+                      config.audioRouting !== "mic-only",
+                    );
+                  } catch (err: unknown) {
+                    console.error("Screen video capture failed:", err);
+                    const errMsg =
+                      err instanceof Error ? err.message : String(err);
+                    dispatch(setIsCapturingVideo(false));
+                    dispatch(
+                      setStreamError(
+                        `Screen video capture could not start: ${errMsg}`,
+                      ),
+                    );
+                  }
+                })
                 .catch((err: unknown) => {
                   console.error("Audio recording setup failed:", err);
                   const errMsg =
@@ -155,6 +213,7 @@ export function useRecordingSession(openSettings: () => void) {
           },
           onClose: async () => {
             isStartingRef.current = false;
+            await screenVideoManager.stop();
             await audioCaptureManager.stop();
             await keepAliveManager.stop();
             finalizeAndFlush();
@@ -200,7 +259,14 @@ export function useRecordingSession(openSettings: () => void) {
         },
       );
     },
-    [activeSession, config, dispatch, finalizeAndFlush, handleTrackEnded],
+    [
+      activeSession,
+      config,
+      dispatch,
+      finalizeAndFlush,
+      handleTrackEnded,
+      startScreenCapture,
+    ],
   );
 
   const startRecording = useCallback(async () => {
@@ -274,26 +340,64 @@ export function useRecordingSession(openSettings: () => void) {
 
   const applyLiveConfig = useCallback(
     async (prev: ConfigState, next: ConfigState) => {
-      if (
-        audioCaptureManager.isRunning &&
-        activeSession &&
-        next.audioRouting !== prev.audioRouting
-      ) {
-        const resumeOffset = audioCaptureManager.getRecordedDurationMs();
-        try {
-          await audioCaptureManager.start(
-            activeSession.id,
-            next.audioRouting,
-            (pcmData) => sonioxStreamClient.sendAudio(pcmData),
-            resumeOffset,
-            handleTrackEnded,
-          );
-        } catch (err: unknown) {
-          console.error("Audio rerouting failed:", err);
-          const errMsg = err instanceof Error ? err.message : String(err);
-          alert(`Audio rerouting failed: ${errMsg}`);
-          await stopRecordingWithError(`Audio rerouting failed: ${errMsg}`);
-          return;
+      if (audioCaptureManager.isRunning && activeSession) {
+        if (next.audioRouting !== prev.audioRouting) {
+          const resumeOffset = audioCaptureManager.getRecordedDurationMs();
+          await screenVideoManager.stop();
+          dispatch(setIsCapturingVideo(false));
+          try {
+            await audioCaptureManager.start(
+              activeSession.id,
+              next.audioRouting,
+              (pcmData) => sonioxStreamClient.sendAudio(pcmData),
+              resumeOffset,
+              handleTrackEnded,
+              next.enableScreenVideo,
+            );
+            if (next.enableScreenVideo) {
+              try {
+                await startScreenCapture(
+                  activeSession.id,
+                  resumeOffset,
+                  next.audioRouting !== "mic-only",
+                );
+              } catch (err: unknown) {
+                console.error("Screen video restart failed:", err);
+                const errMsg =
+                  err instanceof Error ? err.message : String(err);
+                dispatch(setIsCapturingVideo(false));
+                dispatch(
+                  setStreamError(
+                    `Screen video capture could not start: ${errMsg}`,
+                  ),
+                );
+              }
+            }
+          } catch (err: unknown) {
+            console.error("Audio rerouting failed:", err);
+            const errMsg = err instanceof Error ? err.message : String(err);
+            alert(`Audio rerouting failed: ${errMsg}`);
+            await stopRecordingWithError(`Audio rerouting failed: ${errMsg}`);
+            return;
+          }
+        } else if (next.enableScreenVideo !== prev.enableScreenVideo) {
+          if (next.enableScreenVideo) {
+            try {
+              await startScreenCapture(
+                activeSession.id,
+                audioCaptureManager.getRecordedDurationMs(),
+                false,
+              );
+            } catch (err: unknown) {
+              console.error("Screen video start failed:", err);
+              const errMsg = err instanceof Error ? err.message : String(err);
+              dispatch(setIsCapturingVideo(false));
+              alert(`Could not start screen video: ${errMsg}`);
+            }
+          } else {
+            await screenVideoManager.stop();
+            dispatch(setIsCapturingVideo(false));
+          }
         }
       }
 
@@ -305,12 +409,49 @@ export function useRecordingSession(openSettings: () => void) {
         });
       }
     },
-    [activeSession, handleTrackEnded, stopRecordingWithError],
+    [
+      activeSession,
+      dispatch,
+      handleTrackEnded,
+      startScreenCapture,
+      stopRecordingWithError,
+    ],
   );
+
+  const toggleScreenVideo = useCallback(async () => {
+    if (!audioCaptureManager.isRunning || !activeSession) {
+      dispatch(updateConfig({ enableScreenVideo: !config.enableScreenVideo }));
+      return;
+    }
+
+    if (screenVideoManager.isRunning) {
+      await screenVideoManager.stop();
+      dispatch(setIsCapturingVideo(false));
+    } else {
+      try {
+        await startScreenCapture(
+          activeSession.id,
+          audioCaptureManager.getRecordedDurationMs(),
+          false,
+        );
+      } catch (err: unknown) {
+        console.error("Screen video toggle failed:", err);
+        const errMsg = err instanceof Error ? err.message : String(err);
+        dispatch(setIsCapturingVideo(false));
+        alert(`Could not start screen video: ${errMsg}`);
+      }
+    }
+  }, [activeSession, config.enableScreenVideo, dispatch, startScreenCapture]);
+
+  const captureScreenMoment = useCallback(async () => {
+    await screenVideoManager.captureSnapshotNow(true);
+  }, []);
 
   return {
     startRecording,
     stopRecording,
     applyLiveConfig,
+    toggleScreenVideo,
+    captureScreenMoment,
   };
 }

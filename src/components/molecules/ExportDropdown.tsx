@@ -3,17 +3,22 @@ import Button from "../atoms/Button";
 
 interface ExportDropdownProps {
   onExportAudio: () => void;
+  onExportVideo: () => void;
   onExportSrt: () => void;
   onExportJson: () => void;
   exportingAudio: boolean;
+  exportingVideo: boolean;
   hasTranscripts: boolean;
+  hasVideo?: boolean;
 }
 
 export default function ExportDropdown({
   onExportAudio,
+  onExportVideo,
   onExportSrt,
   onExportJson,
   exportingAudio,
+  exportingVideo,
   hasTranscripts,
 }: ExportDropdownProps) {
   const [isOpen, setIsOpen] = useState(false);
@@ -38,9 +43,9 @@ export default function ExportDropdown({
             className="fixed inset-0 z-40 cursor-default"
             onClick={() => setIsOpen(false)}
           />
-          <div className="absolute right-0 mt-2 w-48 bg-neutral-950/95 backdrop-blur-md border border-white/15 rounded-2xl shadow-2xl z-50 py-1.5 overflow-hidden animate-[fadeIn_0.15s_ease-out]">
+          <div className="absolute right-0 mt-2 w-52 bg-neutral-950/95 backdrop-blur-md border border-white/15 rounded-2xl shadow-2xl z-50 py-1.5 overflow-hidden animate-[fadeIn_0.15s_ease-out]">
             <div className="px-3 py-1.5 text-[0.5625rem] font-bold text-neutral-500 uppercase tracking-widest border-b border-white/5">
-              Download Audio
+              Download Media
             </div>
 
             {/* Audio Option */}
@@ -54,6 +59,21 @@ export default function ExportDropdown({
             >
               <span>🔊</span>
               <span>{exportingAudio ? "Compiling..." : "Audio (.wav)"}</span>
+            </button>
+
+            {/* Video Option */}
+            <button
+              onClick={() => {
+                onExportVideo();
+                setIsOpen(false);
+              }}
+              disabled={exportingVideo}
+              className="w-full text-left px-4 py-2 text-xs text-neutral-300 hover:text-white hover:bg-violet-600/25 transition disabled:opacity-40 disabled:hover:bg-transparent disabled:cursor-not-allowed flex items-center gap-2 cursor-pointer"
+            >
+              <span>🎬</span>
+              <span>
+                {exportingVideo ? "Compiling..." : "Screen Video (.webm)"}
+              </span>
             </button>
 
             <div className="px-3 py-1.5 text-[0.5625rem] font-bold text-neutral-500 uppercase tracking-widest border-t border-b border-white/5">

@@ -13,7 +13,7 @@ test.describe("Settings & Audio Routing Suite", () => {
 
     // Clear all language hints and attempt to save with empty Soniox key
     await page.locator('button[title="Clear all"]').click();
-    await page.getByRole("button", { name: "Save configurations" }).click();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
 
     await expect(page.getByText("Soniox API Key is required")).toBeVisible();
     await expect(
@@ -52,8 +52,10 @@ test.describe("Settings & Audio Routing Suite", () => {
     await idChipRemove.click();
     await expect(page.getByText("[id] Indonesian")).toBeHidden();
 
-    await page.getByRole("button", { name: "Save configurations" }).click();
-    await expect(page.getByText("Engine Preferences")).toBeHidden();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(
+      page.getByRole("heading", { name: "Settings" }),
+    ).toBeHidden();
 
     await expect
       .poll(async () => {
@@ -80,7 +82,7 @@ test.describe("Settings & Audio Routing Suite", () => {
     // Close without saving
     await page.getByRole("button", { name: "Close settings" }).click();
     await expect(
-      page.getByRole("heading", { name: "System Configurations" }),
+      page.getByRole("heading", { name: "Settings" }),
     ).toBeHidden();
 
     // Reopen and verify original value was restored
@@ -103,7 +105,7 @@ test.describe("Settings & Audio Routing Suite", () => {
     await page
       .locator('select[name="translationTargetLanguage"]')
       .selectOption("ja");
-    await page.getByRole("button", { name: "Save configurations" }).click();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
 
     await page.getByRole("button", { name: /🎙️ Start Recording/i }).click();
     await expect
@@ -122,7 +124,7 @@ test.describe("Settings & Audio Routing Suite", () => {
     await page
       .locator('select[name="translationLanguageB"]')
       .selectOption("de");
-    await page.getByRole("button", { name: "Save configurations" }).click();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
 
     await page.getByRole("button", { name: /🎙️ Start Recording/i }).click();
     await expect
@@ -168,7 +170,7 @@ test.describe("Settings & Audio Routing Suite", () => {
     // 2. mix -> both getUserMedia and getDisplayMedia called
     await page.locator('button[title="Open Settings"]').click();
     await page.locator('select[name="audioRouting"]').selectOption("mix");
-    await page.getByRole("button", { name: "Save configurations" }).click();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
 
     await page.getByRole("button", { name: /🎙️ Start Recording/i }).click();
     await expect(page.getByText("GOOD", { exact: true })).toBeVisible();
@@ -236,7 +238,7 @@ test.describe("Settings & Audio Routing Suite", () => {
     await thinkingInput.fill("high");
     await sttModelInput.fill("stt-custom-v7");
 
-    await page.getByRole("button", { name: "Save configurations" }).click();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
 
     await expect
       .poll(async () =>
@@ -274,7 +276,7 @@ test.describe("Settings & Audio Routing Suite", () => {
     await page
       .locator('select[name="audioRouting"]')
       .selectOption("speaker-only");
-    await page.getByRole("button", { name: "Save configurations" }).click();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
 
     await expect.poll(() => dialogMessage).toContain("No audio track");
     await expect(

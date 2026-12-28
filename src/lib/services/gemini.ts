@@ -7,6 +7,7 @@ import {
   HumanMessage,
   AIMessage,
 } from "@langchain/core/messages";
+import { formatMsToTime } from "../utils/transcriptUtils";
 
 type ThinkingLevel = NonNullable<
   GoogleGenerativeAIChatInput["thinkingConfig"]
@@ -30,6 +31,11 @@ export const GEMINI_MODEL_OPTIONS = Object.keys(GEMINI_MODELS);
 
 export const GEMINI_THINKING_LEVELS = ["low", "medium", "high"];
 
+export interface GeminiVideoFrameInput {
+  timestampMs: number;
+  dataUrl: string;
+}
+
 export interface GeminiQueryConfig {
   apiKey: string;
   model: string;
@@ -37,6 +43,7 @@ export interface GeminiQueryConfig {
   context: string;
   chatHistory: { role: "user" | "assistant"; content: string }[];
   question: string;
+  videoFrames?: GeminiVideoFrameInput[];
   signal?: AbortSignal;
 }
 
@@ -63,6 +70,43 @@ export async function askGeminiStream(
       : {}),
   });
 
+  // Build final user message (multimodal when screen frames are attached)
+  let userMessage: HumanMessage;
+  if (config.videoFrames && config.videoFrames.length > 0) {
+    const contentBlocks: Array<
+      | { type: "text"; text: string }
+      | { type: "media"; mimeType: string; data: string }
+    > = [
+      {
+        type: "text",
+        text: "Timestamped screen captures from this session (aligned with the transcript timestamps):",
+      },
+    ];
+    for (const frame of config.videoFrames) {
+      const commaIdx = frame.dataUrl.indexOf(",");
+      if (commaIdx === -1) continue;
+      const meta = frame.dataUrl.slice(0, commaIdx);
+      const base64 = frame.dataUrl.slice(commaIdx + 1);
+      const mimeType =
+        meta.replace(/^data:/, "").split(";")[0] || "image/jpeg";
+      contentBlocks.push(
+        {
+          type: "text",
+          text: `[Screen at ${formatMsToTime(frame.timestampMs)}]`,
+        },
+        {
+          type: "media",
+          mimeType,
+          data: base64,
+        },
+      );
+    }
+    contentBlocks.push({ type: "text", text: config.question });
+    userMessage = new HumanMessage({ content: contentBlocks });
+  } else {
+    userMessage = new HumanMessage(config.question);
+  }
+
   // Compile prompt message sequence
   const messages = [
     new SystemMessage(`${SYSTEM_PROMPT_PREFIX}${config.context}`),
@@ -71,7 +115,7 @@ export async function askGeminiStream(
         ? new AIMessage(msg.content)
         : new HumanMessage(msg.content),
     ),
-    new HumanMessage(config.question),
+    userMessage,
   ];
 
   // Stream responses using LangChain stream method

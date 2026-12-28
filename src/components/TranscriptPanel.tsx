@@ -1,8 +1,14 @@
 "use client";
 
-import React, { useRef, useEffect, useState } from "react";
+import React, { useRef, useEffect, useState, useSyncExternalStore } from "react";
 import { useAppSelector } from "../lib/store/storeHooks";
+import { VideoFrame } from "../lib/services/db";
 import { AudioCaptureManager } from "../lib/services/audioCapture";
+import {
+  findNearestFrame,
+  screenVideoManager,
+  ScreenVideoManager,
+} from "../lib/services/screenVideo";
 import {
   generateSrtContent,
   downloadFile,
@@ -13,12 +19,18 @@ import { getDefaultSessionTitle } from "../lib/utils/transcriptUtils";
 import ExportDropdown from "./molecules/ExportDropdown";
 import TranscriptBlock from "./molecules/TranscriptBlock";
 import RecordingControls from "./molecules/RecordingControls";
+import ScreenFrameStrip from "./molecules/ScreenFrameStrip";
+import FrameLightboxModal from "./molecules/FrameLightboxModal";
 import WarningBanner from "./atoms/WarningBanner";
 
 interface TranscriptPanelProps {
   onRenameSession: (title: string) => void;
   startRecording: () => void;
   stopRecording: () => void;
+  toggleScreenVideo: () => void;
+  captureScreenMoment: () => void;
+  onAskAiAboutFrame: (frame: VideoFrame) => void;
+  onJumpToPlayback: (timestampMs: number) => void;
 }
 
 const SCROLL_BOTTOM_THRESHOLD = 60; // px from bottom
@@ -27,27 +39,59 @@ export default function TranscriptPanel({
   onRenameSession,
   startRecording,
   stopRecording,
+  toggleScreenVideo,
+  captureScreenMoment,
+  onAskAiAboutFrame,
+  onJumpToPlayback,
 }: TranscriptPanelProps) {
   const activeSession = useAppSelector(
     (state) => state.persistence.activeSession,
   );
+  const videoFrames = useAppSelector((state) => state.persistence.videoFrames);
+  const hasVideo = useAppSelector((state) => state.persistence.hasVideo);
   const transcripts = useAppSelector(
     (state) => state.transcription.transcripts,
+  );
+  const enableScreenVideo = useAppSelector(
+    (state) => state.config.enableScreenVideo,
   );
   const {
     isRecording,
     streamHealth,
     isReconnecting,
     keepAliveActive,
+    isCapturingVideo,
     streamError,
   } = useAppSelector((state) => state.mediaControl);
 
+  const hasDisplayMedia = useSyncExternalStore(
+    () => () => {},
+    () => Boolean(navigator.mediaDevices?.getDisplayMedia),
+    () => true,
+  );
+
   const containerRef = useRef<HTMLDivElement>(null);
+  const liveVideoRef = useRef<HTMLVideoElement>(null);
   const [exportingAudio, setExportingAudio] = useState(false);
+  const [exportingVideo, setExportingVideo] = useState(false);
+  const [previewExpanded, setPreviewExpanded] = useState(true);
+  const [lightboxFrame, setLightboxFrame] = useState<VideoFrame | null>(null);
   const isAutoScrollLocked = useRef(true);
   const pinKey = `${activeSession?.id ?? ""}:${isRecording}`;
   const [unpinnedKey, setUnpinnedKey] = useState<string | null>(null);
   const showScrollBottom = unpinnedKey === pinKey;
+
+  // Attach live screen MediaStream to preview video element
+  useEffect(() => {
+    const el = liveVideoRef.current;
+    if (!el) return;
+    if (isCapturingVideo && previewExpanded) {
+      el.srcObject = screenVideoManager.getLiveStream();
+      el.play().catch(() => {});
+    } else {
+      el.srcObject = null;
+    }
+  }, [isCapturingVideo, previewExpanded]);
 
   const scrollToBottom = () => {
     isAutoScrollLocked.current = true;
@@ -141,6 +185,24 @@ export default function TranscriptPanel({
     }
   };
 
+  const handleExportVideo = async () => {
+    setExportingVideo(true);
+    try {
+      const ok = await ScreenVideoManager.exportSessionVideos(
+        activeSession.id,
+        baseFilename,
+      );
+      if (!ok) {
+        alert("No screen video recorded for this session yet.");
+      }
+    } catch (e) {
+      console.error("Failed to compile video for export:", e);
+      alert("Failed to export screen video.");
+    } finally {
+      setExportingVideo(false);
+    }
+  };
+
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-neutral-900 text-white min-w-0 overflow-hidden">
       {/* Session Title Header */}
@@ -154,10 +216,13 @@ export default function TranscriptPanel({
         />
         <ExportDropdown
           onExportAudio={handleExportAudio}
+          onExportVideo={handleExportVideo}
           onExportSrt={handleExportSrt}
           onExportJson={handleExportJson}
           exportingAudio={exportingAudio}
+          exportingVideo={exportingVideo}
           hasTranscripts={transcripts.length > 0}
+          hasVideo={hasVideo}
         />
       </div>
 
@@ -166,6 +231,60 @@ export default function TranscriptPanel({
           <strong>Stream Error:</strong> {streamError}
         </WarningBanner>
       )}
+
+      {/* Live Screen Preview Bar */}
+      {isCapturingVideo && (
+        <div className="px-4 sm:px-6 py-3 border-b border-white/10 bg-neutral-950/70 flex flex-col gap-2 shrink-0">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <span className="inline-block w-2 h-2 rounded-full bg-red-500 animate-pulse" />
+              <span className="text-[0.6875rem] font-bold uppercase tracking-wider text-red-300">
+                Live Screen
+              </span>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={captureScreenMoment}
+                className="px-2.5 py-1 rounded-lg bg-violet-600/20 hover:bg-violet-600/35 border border-violet-500/40 text-violet-200 text-xs font-semibold cursor-pointer transition-colors"
+              >
+                📸 Capture Moment
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewExpanded((prev) => !prev)}
+                className="px-2.5 py-1 rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-white/10 text-neutral-300 text-xs font-semibold cursor-pointer transition-colors"
+              >
+                {previewExpanded ? "Collapse" : "Expand"}
+              </button>
+              <button
+                type="button"
+                onClick={toggleScreenVideo}
+                className="px-2.5 py-1 rounded-lg bg-red-950/60 hover:bg-red-900/70 border border-red-500/30 text-red-200 text-xs font-semibold cursor-pointer transition-colors"
+              >
+                Stop Screen
+              </button>
+            </div>
+          </div>
+          {previewExpanded && (
+            <div className="w-full max-w-sm aspect-video rounded-xl overflow-hidden border border-white/10 bg-black">
+              <video
+                ref={liveVideoRef}
+                autoPlay
+                muted
+                playsInline
+                className="w-full h-full object-contain"
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Screen Moments Strip */}
+      <ScreenFrameStrip
+        frames={videoFrames}
+        onSelectFrame={setLightboxFrame}
+      />
 
       {/* Live Transcript Content Panel */}
       <div className="flex-1 min-h-0 relative flex flex-col">
@@ -188,6 +307,12 @@ export default function TranscriptPanel({
                 key={transcript.id}
                 transcript={transcript}
                 onPlaySegment={handleTranscriptClick}
+                nearestFrame={
+                  videoFrames.length > 0
+                    ? findNearestFrame(videoFrames, transcript.startTimestamp)
+                    : undefined
+                }
+                onInspectFrame={setLightboxFrame}
               />
             ))
           )}
@@ -211,6 +336,21 @@ export default function TranscriptPanel({
         streamHealth={streamHealth}
         isReconnecting={isReconnecting}
         keepAliveActive={keepAliveActive}
+        enableScreenVideo={enableScreenVideo}
+        isCapturingVideo={isCapturingVideo}
+        hasDisplayMedia={hasDisplayMedia}
+        onToggleScreenVideo={toggleScreenVideo}
+      />
+
+      {/* Frame Lightbox Modal */}
+      <FrameLightboxModal
+        frames={videoFrames}
+        activeFrame={lightboxFrame}
+        transcripts={transcripts}
+        onChangeFrame={setLightboxFrame}
+        onClose={() => setLightboxFrame(null)}
+        onAskAi={onAskAiAboutFrame}
+        onJumpToPlayback={onJumpToPlayback}
       />
     </div>
   );

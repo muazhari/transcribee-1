@@ -63,7 +63,7 @@ test.describe("AI Chat Assistant & Context Token Guardrails Suite", () => {
     ).toBeVisible();
 
     const remainingChats = await page.evaluate(async () => {
-      const req = indexedDB.open("TranscribeeDB", 1);
+      const req = indexedDB.open("TranscribeeDB");
       const db = await new Promise<IDBDatabase>((res) => {
         req.onsuccess = () => res(req.result);
       });
@@ -210,7 +210,7 @@ test.describe("AI Chat Assistant & Context Token Guardrails Suite", () => {
     ).toHaveCount(0);
 
     const savedCount = await page.evaluate(async () => {
-      const req = indexedDB.open("TranscribeeDB", 1);
+      const req = indexedDB.open("TranscribeeDB");
       const db = await new Promise<IDBDatabase>((res) => {
         req.onsuccess = () => res(req.result);
       });

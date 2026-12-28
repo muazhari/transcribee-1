@@ -198,7 +198,7 @@ test.describe("Session Management & Persistence Suite", () => {
     await expect(page.getByText("No sessions found")).toBeVisible();
 
     const counts = await page.evaluate(async () => {
-      const req = indexedDB.open("TranscribeeDB", 1);
+      const req = indexedDB.open("TranscribeeDB");
       const db = await new Promise<IDBDatabase>((res) => {
         req.onsuccess = () => res(req.result);
       });

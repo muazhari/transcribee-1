@@ -1,0 +1,589 @@
+import { db, VideoChunk, VideoFrame } from "./db";
+import { triggerBlobDownload } from "../utils/exportUtils";
+
+export const TOKENS_PER_VIDEO_FRAME = 258;
+export const MAX_CHAT_VIDEO_FRAMES = 16;
+
+const MIME_CANDIDATES = [
+  "video/webm;codecs=vp9,opus",
+  "video/webm;codecs=vp8,opus",
+  "video/webm;codecs=vp9",
+  "video/webm;codecs=vp8",
+  "video/webm",
+];
+
+const DIFF_WIDTH = 16;
+const DIFF_HEIGHT = 9;
+const DIFF_THRESHOLD = 12;
+const MIN_AUTO_FRAME_INTERVAL_MS = 4_000;
+const MAX_AUTO_FRAME_INTERVAL_MS = 30_000;
+const SAMPLE_CHECK_INTERVAL_MS = 3_000;
+const MAX_FRAME_WIDTH = 960;
+const JPEG_QUALITY = 0.72;
+const TIMESLICE_MS = 5_000;
+const STOP_TIMEOUT_MS = 2_000;
+
+export interface CompiledVideoSegment {
+  segmentId: string;
+  startTimestamp: number;
+  endTimestamp: number;
+  mimeType: string;
+  blob: Blob;
+}
+
+export function compileVideoSegments(
+  chunks: VideoChunk[],
+): CompiledVideoSegment[] {
+  if (chunks.length === 0) return [];
+  const groups = new Map<string, VideoChunk[]>();
+  for (const chunk of chunks) {
+    const existing = groups.get(chunk.segmentId);
+    if (existing) existing.push(chunk);
+    else groups.set(chunk.segmentId, [chunk]);
+  }
+
+  const segments: CompiledVideoSegment[] = [];
+  for (const [segmentId, group] of groups.entries()) {
+    const startTimestamp = group[0].startTimestamp;
+    let endTimestamp = group[0].endTimestamp;
+    for (let i = 1; i < group.length; i++) {
+      if (group[i].endTimestamp > endTimestamp) {
+        endTimestamp = group[i].endTimestamp;
+      }
+    }
+    const mimeType = group[0].mimeType || "video/webm";
+    const blob = new Blob(
+      group.map((c) => c.data),
+      { type: mimeType },
+    );
+    segments.push({
+      segmentId,
+      startTimestamp,
+      endTimestamp,
+      mimeType,
+      blob,
+    });
+  }
+
+  return segments.sort((a, b) => a.startTimestamp - b.startTimestamp);
+}
+
+// Mean absolute RGB luma difference across a tiny RGBA buffer (0..255).
+export function computeFrameDiff(
+  a: Uint8ClampedArray,
+  b: Uint8ClampedArray,
+): number {
+  if (a.length === 0 || b.length === 0 || a.length !== b.length) return 255;
+  const pixels = a.length / 4;
+  if (pixels === 0) return 255;
+  let sum = 0;
+  for (let i = 0; i < a.length; i += 4) {
+    const lumaA = 0.299 * a[i] + 0.587 * a[i + 1] + 0.114 * a[i + 2];
+    const lumaB = 0.299 * b[i] + 0.587 * b[i + 1] + 0.114 * b[i + 2];
+    sum += Math.abs(lumaA - lumaB);
+  }
+  return sum / pixels;
+}
+
+// Keep manual snapshots first, then evenly sample auto frames up to maxFrames.
+export function selectContextFrames(
+  frames: VideoFrame[],
+  maxFrames: number = MAX_CHAT_VIDEO_FRAMES,
+): VideoFrame[] {
+  if (maxFrames <= 0 || frames.length === 0) return [];
+  const sorted = [...frames].sort((a, b) => a.timestamp - b.timestamp);
+  if (sorted.length <= maxFrames) return sorted;
+
+  const picked = new Map<string, VideoFrame>();
+  const manual = sorted.filter((f) => f.isManual);
+  const auto = sorted.filter((f) => !f.isManual);
+
+  if (manual.length >= maxFrames) {
+    for (let i = 0; i < maxFrames; i++) {
+      const idx = Math.round(
+        (i * (manual.length - 1)) / Math.max(1, maxFrames - 1),
+      );
+      picked.set(manual[idx].id, manual[idx]);
+    }
+  } else {
+    for (const f of manual) picked.set(f.id, f);
+    const remaining = maxFrames - picked.size;
+    if (remaining > 0 && auto.length > 0) {
+      if (auto.length <= remaining) {
+        for (const f of auto) picked.set(f.id, f);
+      } else {
+        for (let i = 0; i < remaining; i++) {
+          const idx = Math.round(
+            (i * (auto.length - 1)) / Math.max(1, remaining - 1),
+          );
+          picked.set(auto[idx].id, auto[idx]);
+        }
+      }
+    }
+  }
+
+  return Array.from(picked.values()).sort((a, b) => a.timestamp - b.timestamp);
+}
+
+// Latest frame at or before timestampMs + maxLookaheadMs (or earliest frame if within lookahead).
+export function findNearestFrame(
+  frames: VideoFrame[],
+  timestampMs: number,
+  maxLookaheadMs: number = 1500,
+): VideoFrame | undefined {
+  if (frames.length === 0) return undefined;
+  const sorted = [...frames].sort((a, b) => a.timestamp - b.timestamp);
+  let candidate: VideoFrame | undefined;
+  for (const frame of sorted) {
+    if (frame.timestamp <= timestampMs + maxLookaheadMs) {
+      candidate = frame;
+    } else {
+      break;
+    }
+  }
+  if (!candidate && sorted[0].timestamp - timestampMs <= maxLookaheadMs) {
+    return sorted[0];
+  }
+  return candidate;
+}
+
+export interface StartScreenVideoOptions {
+  sessionId: string;
+  offsetTimestamp: number;
+  getTimestampMs: () => number;
+  existingStream?: MediaStream | null;
+  audioTrack?: MediaStreamTrack | null;
+  onFrameCaptured?: (frame: VideoFrame) => void;
+  onVideoEnded?: () => void;
+}
+
+export class ScreenVideoManager {
+  private displayStream: MediaStream | null = null;
+  private videoTrack: MediaStreamTrack | null = null;
+  private liveStream: MediaStream | null = null;
+  private ownsStream = false;
+  private mediaRecorder: MediaRecorder | null = null;
+  private offscreenVideo: HTMLVideoElement | null = null;
+  private diffCanvas: HTMLCanvasElement | null = null;
+  private captureCanvas: HTMLCanvasElement | null = null;
+  private lastDiffData: Uint8ClampedArray | null = null;
+  private lastFrameCapturedAt = 0;
+  private sampleTimer: ReturnType<typeof setInterval> | null = null;
+  private initialFrameTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingSaves = new Set<Promise<void>>();
+  private isCapturing = false;
+  private stopPromise: Promise<void> | null = null;
+  private sessionId: string | null = null;
+  private segmentId: string | null = null;
+  private segmentStartTimestamp = 0;
+  private mimeType = "video/webm";
+  private getTimestampMs: (() => number) | null = null;
+  private onFrameCaptured: ((frame: VideoFrame) => void) | null = null;
+  private onVideoEnded: (() => void) | null = null;
+  private handleTrackEndedBound: (() => void) | null = null;
+
+  get isRunning(): boolean {
+    return this.isCapturing;
+  }
+
+  getLiveStream(): MediaStream | null {
+    return this.liveStream;
+  }
+
+  async start(options: StartScreenVideoOptions): Promise<MediaStream> {
+    if (typeof window === "undefined") {
+      throw new Error("Screen video capture requires a browser environment.");
+    }
+
+    await this.stop();
+
+    const {
+      sessionId,
+      offsetTimestamp,
+      getTimestampMs,
+      existingStream,
+      audioTrack,
+      onFrameCaptured,
+      onVideoEnded,
+    } = options;
+
+    let stream: MediaStream | null = null;
+    let ownsStream = false;
+
+    const existingVideoTrack = existingStream?.getVideoTracks()[0];
+    const existingSettings = existingVideoTrack?.getSettings?.();
+    const isReusableVideo =
+      existingVideoTrack &&
+      existingVideoTrack.readyState === "live" &&
+      (existingSettings?.width === undefined || existingSettings.width > 1);
+
+    if (existingStream && isReusableVideo) {
+      stream = existingStream;
+      ownsStream = false;
+    } else {
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          frameRate: { ideal: 15, max: 30 },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+        audio: false,
+      });
+      ownsStream = true;
+    }
+
+    const videoTrack = stream.getVideoTracks()[0];
+    if (!videoTrack) {
+      if (ownsStream) {
+        stream.getTracks().forEach((t) => t.stop());
+      }
+      throw new Error("No video track found in selected screen share.");
+    }
+
+    this.displayStream = stream;
+    this.videoTrack = videoTrack;
+    this.liveStream = new MediaStream([videoTrack]);
+    this.ownsStream = ownsStream;
+    this.sessionId = sessionId;
+    this.segmentId = crypto.randomUUID();
+    this.segmentStartTimestamp = offsetTimestamp;
+    this.getTimestampMs = getTimestampMs;
+    this.onFrameCaptured = onFrameCaptured ?? null;
+    this.onVideoEnded = onVideoEnded ?? null;
+    this.lastDiffData = null;
+    this.lastFrameCapturedAt = 0;
+    this.isCapturing = true;
+
+    // Use addEventListener so we never clobber AudioCaptureManager's onended handler on borrowed streams
+    const handleEnded = () => {
+      if (!this.isCapturing) return;
+      const callback = this.onVideoEnded;
+      void this.stop().finally(() => {
+        callback?.();
+      });
+    };
+    this.handleTrackEndedBound = handleEnded;
+    videoTrack.addEventListener("ended", handleEnded);
+
+    // Prepare MediaRecorder
+    const recordStream = new MediaStream([videoTrack]);
+    if (
+      audioTrack &&
+      typeof MediaStreamTrack !== "undefined" &&
+      audioTrack instanceof MediaStreamTrack &&
+      audioTrack.readyState === "live"
+    ) {
+      recordStream.addTrack(audioTrack);
+    }
+
+    const selectedMime =
+      typeof MediaRecorder !== "undefined" &&
+      typeof MediaRecorder.isTypeSupported === "function"
+        ? (MIME_CANDIDATES.find((m) => MediaRecorder.isTypeSupported(m)) ?? "")
+        : "";
+    this.mimeType = selectedMime || "video/webm";
+
+    try {
+      const recorderOptions: MediaRecorderOptions = {
+        videoBitsPerSecond: 1_000_000,
+        ...(selectedMime ? { mimeType: selectedMime } : {}),
+      };
+      const recorder = new MediaRecorder(recordStream, recorderOptions);
+      this.mediaRecorder = recorder;
+
+      const activeSessionId = sessionId;
+      const activeSegmentId = this.segmentId;
+      const activeStartTs = this.segmentStartTimestamp;
+      const activeMime = this.mimeType;
+
+      recorder.ondataavailable = (event: BlobEvent) => {
+        if (!event.data || event.data.size === 0) return;
+        const endTs = Math.max(
+          activeStartTs,
+          this.getTimestampMs ? this.getTimestampMs() : activeStartTs,
+        );
+        const savePromise = db
+          .saveVideoChunk({
+            sessionId: activeSessionId,
+            segmentId: activeSegmentId,
+            startTimestamp: activeStartTs,
+            endTimestamp: endTs,
+            mimeType: event.data.type || activeMime,
+            data: event.data,
+          })
+          .catch((err: unknown) => {
+            console.error("Failed to save video chunk to DB:", err);
+          });
+        this.pendingSaves.add(savePromise);
+        savePromise.finally(() => {
+          this.pendingSaves.delete(savePromise);
+        });
+      };
+
+      recorder.start(TIMESLICE_MS);
+    } catch (err) {
+      await this.stop();
+      throw err;
+    }
+
+    // Prepare offscreen video element for periodic & manual keyframe snapshots
+    const video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    video.srcObject = new MediaStream([videoTrack]);
+    this.offscreenVideo = video;
+
+    const tryInitialCapture = () => {
+      if (!this.isCapturing || this.lastFrameCapturedAt > 0) return;
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        void this.captureFrameInternal(false);
+      }
+    };
+    video.addEventListener("loadeddata", tryInitialCapture, { once: true });
+    video.play().catch(() => {});
+
+    this.initialFrameTimer = setTimeout(() => {
+      tryInitialCapture();
+    }, 350);
+
+    this.sampleTimer = setInterval(() => {
+      if (!this.isCapturing) return;
+      void this.maybeCaptureAutoFrame();
+    }, SAMPLE_CHECK_INTERVAL_MS);
+
+    return this.liveStream;
+  }
+
+  private getDiffCanvas(): HTMLCanvasElement {
+    if (!this.diffCanvas) {
+      const c = document.createElement("canvas");
+      c.width = DIFF_WIDTH;
+      c.height = DIFF_HEIGHT;
+      this.diffCanvas = c;
+    }
+    return this.diffCanvas;
+  }
+
+  private getCaptureCanvas(): HTMLCanvasElement {
+    if (!this.captureCanvas) {
+      this.captureCanvas = document.createElement("canvas");
+    }
+    return this.captureCanvas;
+  }
+
+  private async maybeCaptureAutoFrame(): Promise<void> {
+    const video = this.offscreenVideo;
+    if (!video || video.videoWidth === 0 || video.videoHeight === 0) return;
+
+    const now = Date.now();
+    const elapsed = now - this.lastFrameCapturedAt;
+    if (this.lastFrameCapturedAt > 0 && elapsed < MIN_AUTO_FRAME_INTERVAL_MS) {
+      return;
+    }
+
+    const diffCanvas = this.getDiffCanvas();
+    const ctx = diffCanvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return;
+
+    ctx.drawImage(video, 0, 0, DIFF_WIDTH, DIFF_HEIGHT);
+    const currentData = ctx.getImageData(0, 0, DIFF_WIDTH, DIFF_HEIGHT).data;
+
+    const diff = this.lastDiffData
+      ? computeFrameDiff(this.lastDiffData, currentData)
+      : 255;
+
+    const shouldCapture =
+      this.lastFrameCapturedAt === 0 ||
+      diff >= DIFF_THRESHOLD ||
+      elapsed >= MAX_AUTO_FRAME_INTERVAL_MS;
+
+    if (shouldCapture) {
+      this.lastDiffData = new Uint8ClampedArray(currentData);
+      await this.captureFrameInternal(false);
+    }
+  }
+
+  private async captureFrameInternal(
+    isManual: boolean,
+  ): Promise<VideoFrame | null> {
+    const video = this.offscreenVideo;
+    if (!video || !this.sessionId) return null;
+    if (video.videoWidth === 0 || video.videoHeight === 0) return null;
+
+    const scale = Math.min(1, MAX_FRAME_WIDTH / video.videoWidth);
+    const width = Math.max(1, Math.round(video.videoWidth * scale));
+    const height = Math.max(1, Math.round(video.videoHeight * scale));
+
+    const canvas = this.getCaptureCanvas();
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+
+    ctx.drawImage(video, 0, 0, width, height);
+    const dataUrl = canvas.toDataURL("image/jpeg", JPEG_QUALITY);
+
+    // Update diff baseline after any capture so manual snapshots also reset drift detection
+    const diffCanvas = this.getDiffCanvas();
+    const diffCtx = diffCanvas.getContext("2d", { willReadFrequently: true });
+    if (diffCtx) {
+      diffCtx.drawImage(video, 0, 0, DIFF_WIDTH, DIFF_HEIGHT);
+      this.lastDiffData = new Uint8ClampedArray(
+        diffCtx.getImageData(0, 0, DIFF_WIDTH, DIFF_HEIGHT).data,
+      );
+    }
+
+    const timestamp = Math.max(
+      this.segmentStartTimestamp,
+      this.getTimestampMs ? this.getTimestampMs() : this.segmentStartTimestamp,
+    );
+
+    const frame: VideoFrame = {
+      id: crypto.randomUUID(),
+      sessionId: this.sessionId,
+      timestamp,
+      dataUrl,
+      width,
+      height,
+      ...(isManual ? { isManual: true } : {}),
+    };
+
+    this.lastFrameCapturedAt = Date.now();
+
+    const savePromise = db.saveVideoFrame(frame).catch((err: unknown) => {
+      console.error("Failed to save video frame to DB:", err);
+    });
+    this.pendingSaves.add(savePromise);
+    savePromise.finally(() => {
+      this.pendingSaves.delete(savePromise);
+    });
+
+    this.onFrameCaptured?.(frame);
+    return frame;
+  }
+
+  async captureSnapshotNow(isManual: boolean = true): Promise<VideoFrame | null> {
+    if (!this.isCapturing) return null;
+    return this.captureFrameInternal(isManual);
+  }
+
+  async stop(): Promise<void> {
+    if (this.stopPromise) return this.stopPromise;
+    if (
+      !this.isCapturing &&
+      !this.mediaRecorder &&
+      !this.displayStream &&
+      !this.offscreenVideo &&
+      this.pendingSaves.size === 0
+    ) {
+      return;
+    }
+
+    this.stopPromise = this.performStop();
+    try {
+      await this.stopPromise;
+    } finally {
+      this.stopPromise = null;
+    }
+  }
+
+  private async performStop(): Promise<void> {
+    this.isCapturing = false;
+
+    if (this.sampleTimer) {
+      clearInterval(this.sampleTimer);
+      this.sampleTimer = null;
+    }
+    if (this.initialFrameTimer) {
+      clearTimeout(this.initialFrameTimer);
+      this.initialFrameTimer = null;
+    }
+
+    if (this.videoTrack && this.handleTrackEndedBound) {
+      this.videoTrack.removeEventListener("ended", this.handleTrackEndedBound);
+    }
+    this.handleTrackEndedBound = null;
+
+    const recorder = this.mediaRecorder;
+    this.mediaRecorder = null;
+    if (recorder && recorder.state !== "inactive") {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, STOP_TIMEOUT_MS);
+        const finish = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        recorder.addEventListener("stop", finish, { once: true });
+        try {
+          recorder.stop();
+        } catch {
+          finish();
+        }
+      });
+    }
+
+    if (this.pendingSaves.size > 0) {
+      await Promise.all(this.pendingSaves).catch((err: unknown) => {
+        console.error("Failed to await pending video saves:", err);
+      });
+      this.pendingSaves.clear();
+    }
+
+    if (this.offscreenVideo) {
+      this.offscreenVideo.pause();
+      this.offscreenVideo.srcObject = null;
+      this.offscreenVideo = null;
+    }
+
+    if (this.ownsStream && this.displayStream) {
+      this.displayStream.getTracks().forEach((track) => track.stop());
+    }
+
+    this.displayStream = null;
+    this.videoTrack = null;
+    this.liveStream = null;
+    this.ownsStream = false;
+    this.sessionId = null;
+    this.segmentId = null;
+    this.segmentStartTimestamp = 0;
+    this.lastDiffData = null;
+    this.lastFrameCapturedAt = 0;
+    this.getTimestampMs = null;
+    this.onFrameCaptured = null;
+    this.onVideoEnded = null;
+  }
+
+  static async getSessionVideoSegments(
+    sessionId: string,
+  ): Promise<CompiledVideoSegment[]> {
+    const chunks = await db.getSessionVideoChunks(sessionId);
+    return compileVideoSegments(chunks);
+  }
+
+  // shortcut: multi-take sessions export one WebM per take; upgrade to client-side WebM muxing if single-file multi-take export is needed
+  static async exportSessionVideos(
+    sessionId: string,
+    baseFilename: string,
+  ): Promise<boolean> {
+    const segments = await this.getSessionVideoSegments(sessionId);
+    if (segments.length === 0) return false;
+
+    if (segments.length === 1) {
+      triggerBlobDownload(
+        URL.createObjectURL(segments[0].blob),
+        `${baseFilename}.webm`,
+      );
+      return true;
+    }
+
+    segments.forEach((seg, idx) => {
+      triggerBlobDownload(
+        URL.createObjectURL(seg.blob),
+        `${baseFilename}-part-${idx + 1}.webm`,
+      );
+    });
+    return true;
+  }
+}
+
+export const screenVideoManager = new ScreenVideoManager();

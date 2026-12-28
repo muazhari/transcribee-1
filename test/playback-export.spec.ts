@@ -12,14 +12,14 @@ test.describe("Playback Session & Export Suite", () => {
     // Switch desktop tab to Playback Session with no session selected
     const desktopTabs = page.locator("div.hidden.lg\\:flex");
     await desktopTabs
-      .getByRole("button", { name: /🔊 Playback Session/i })
+      .getByRole("button", { name: /🔊 Playback/i })
       .click();
     await expect(page.getByText("Ready to play")).toBeVisible();
 
     // Create a session without recording any audio
     await page.getByRole("button", { name: "+ New Session" }).click();
     await desktopTabs
-      .getByRole("button", { name: /🔊 Playback Session/i })
+      .getByRole("button", { name: /🔊 Playback/i })
       .click();
     await expect(
       page.getByText("No audio recorded for this session."),
@@ -78,7 +78,7 @@ test.describe("Playback Session & Export Suite", () => {
     await page.getByText("Playback Demo").click();
     await page
       .locator("div.hidden.lg\\:flex")
-      .getByRole("button", { name: /🔊 Playback Session/i })
+      .getByRole("button", { name: /🔊 Playback/i })
       .click();
 
     const audioLocator = page.locator("audio");

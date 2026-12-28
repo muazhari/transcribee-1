@@ -28,6 +28,7 @@ export interface MockConfigOverrides {
   translationLanguageA?: string;
   translationLanguageB?: string;
   enableKeepAwake?: boolean;
+  enableScreenVideo?: boolean;
 }
 
 export interface SetupMockOptions {
@@ -125,6 +126,7 @@ export async function setupMockEnvironment(
           translationLanguageA: "en",
           translationLanguageB: "id",
           enableKeepAwake: true,
+          enableScreenVideo: false,
           ...(typeof seedCfg === "object" ? seedCfg : {}),
         };
         window.localStorage.setItem(
@@ -360,13 +362,52 @@ export async function setupMockEnvironment(
         };
       };
       if (noDisplayMedia) {
-        delete (window.navigator.mediaDevices as any).getDisplayMedia;
+        Object.defineProperty(window.navigator.mediaDevices, "getDisplayMedia", {
+          value: undefined,
+          configurable: true,
+          writable: true,
+        });
       } else {
         (window.navigator.mediaDevices as any).getDisplayMedia = async () => {
           (window as any).__displayMediaCalls++;
           const audioTrack = createMockTrack();
-          const videoTrack = createMockTrack();
+
+          // Real canvas-backed video track so MediaRecorder and keyframe JPEG capture run natively
+          const canvas = document.createElement("canvas");
+          canvas.width = 320;
+          canvas.height = 180;
+          const drawMockScreen = (label: string, color = "#3b82f6") => {
+            const ctx = canvas.getContext("2d");
+            if (!ctx) return;
+            ctx.fillStyle = color;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = "#ffffff";
+            ctx.font = "bold 20px sans-serif";
+            ctx.fillText(label, 20, 96);
+          };
+          drawMockScreen("Screen 1: Overview", "#4c1d95");
+          (window as any).__drawMockScreen = drawMockScreen;
+
+          const canvasStream =
+            typeof canvas.captureStream === "function"
+              ? canvas.captureStream(10)
+              : null;
+          const videoTrack: any =
+            canvasStream?.getVideoTracks()[0] ?? createMockTrack();
+          // Keep periodic frame updates flowing for MediaRecorder in headless Chromium
+          const redrawTimer = setInterval(() => {
+            if (videoTrack.readyState === "ended") {
+              clearInterval(redrawTimer);
+              return;
+            }
+            const ctx = canvas.getContext("2d");
+            if (ctx) {
+              ctx.fillStyle = "rgba(255,255,255,0.01)";
+              ctx.fillRect(0, 0, 1, 1);
+            }
+          }, 200);
           (window as any).__lastSpeakerTrack = audioTrack;
+          (window as any).__lastVideoTrack = videoTrack;
           return noDisplayAudio
             ? {
                 getTracks: () => [videoTrack],
@@ -513,12 +554,29 @@ export interface SeedDBPayload {
     startTimestamp: number;
     sampleLength: number;
   }>;
+  videoChunks?: Array<{
+    sessionId: string;
+    segmentId: string;
+    startTimestamp: number;
+    endTimestamp: number;
+    mimeType?: string;
+    bytes?: number[];
+  }>;
+  videoFrames?: Array<{
+    id: string;
+    sessionId: string;
+    timestamp: number;
+    dataUrl: string;
+    width: number;
+    height: number;
+    isManual?: boolean;
+  }>;
 }
 
 export async function seedDatabase(page: Page, payload: SeedDBPayload) {
   await page.evaluate(async (data) => {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open("TranscribeeDB", 1);
+      const req = indexedDB.open("TranscribeeDB", 2);
       req.onupgradeneeded = () => {
         const res = req.result;
         if (!res.objectStoreNames.contains("sessions")) {
@@ -549,6 +607,23 @@ export async function seedDatabase(page: Page, payload: SeedDBPayload) {
             { unique: false },
           );
         }
+        if (!res.objectStoreNames.contains("videoChunks")) {
+          const vs = res.createObjectStore("videoChunks", {
+            keyPath: "id",
+            autoIncrement: true,
+          });
+          vs.createIndex("sessionId", "sessionId", { unique: false });
+          vs.createIndex("sessionId_segmentId", ["sessionId", "segmentId"], {
+            unique: false,
+          });
+        }
+        if (!res.objectStoreNames.contains("videoFrames")) {
+          const fs = res.createObjectStore("videoFrames", { keyPath: "id" });
+          fs.createIndex("sessionId", "sessionId", { unique: false });
+          fs.createIndex("sessionId_timestamp", ["sessionId", "timestamp"], {
+            unique: false,
+          });
+        }
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
@@ -556,7 +631,14 @@ export async function seedDatabase(page: Page, payload: SeedDBPayload) {
 
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(
-        ["sessions", "transcripts", "chatPairs", "audioChunks"],
+        [
+          "sessions",
+          "transcripts",
+          "chatPairs",
+          "audioChunks",
+          "videoChunks",
+          "videoFrames",
+        ],
         "readwrite",
       );
       for (const s of data.sessions ?? []) {
@@ -582,6 +664,23 @@ export async function seedDatabase(page: Page, payload: SeedDBPayload) {
           startTimestamp: a.startTimestamp,
           data: samples,
         });
+      }
+      for (const v of data.videoChunks ?? []) {
+        const mime = v.mimeType ?? "video/webm";
+        const content = v.bytes
+          ? new Uint8Array(v.bytes)
+          : new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81]);
+        tx.objectStore("videoChunks").put({
+          sessionId: v.sessionId,
+          segmentId: v.segmentId,
+          startTimestamp: v.startTimestamp,
+          endTimestamp: v.endTimestamp,
+          mimeType: mime,
+          data: new Blob([content], { type: mime }),
+        });
+      }
+      for (const f of data.videoFrames ?? []) {
+        tx.objectStore("videoFrames").put(f);
       }
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);

@@ -1,5 +1,5 @@
 import React from "react";
-import { Transcript } from "../../lib/services/db";
+import { Transcript, VideoFrame } from "../../lib/services/db";
 import {
   formatMsToTime,
   getWordTimestampRanges,
@@ -22,6 +22,9 @@ export interface TranscriptBlockProps {
    * Triggered when clicking an individual word or the header timestamp range.
    */
   onPlaySegment?: (startTimestampMs: number, endTimestampMs: number) => void;
+
+  nearestFrame?: VideoFrame;
+  onInspectFrame?: (frame: VideoFrame) => void;
 }
 
 export default function TranscriptBlock({
@@ -29,6 +32,8 @@ export default function TranscriptBlock({
   isActive = false,
   onSeekToTimestamp: handleSeek,
   onPlaySegment: handlePlaySegment,
+  nearestFrame,
+  onInspectFrame,
 }: TranscriptBlockProps) {
   const wordRanges = getWordTimestampRanges(transcript);
 
@@ -69,20 +74,41 @@ export default function TranscriptBlock({
       }`}
     >
       {/* Header: Speaker identity & timestamp range */}
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <Badge variant={isActive ? "violet-filled" : "violet"}>
           Speaker {transcript.speakerId}
         </Badge>
-        <span
-          className={`font-mono text-[0.625rem] ${
-            !handleSeek && handlePlaySegment
-              ? "cursor-pointer text-neutral-500 hover:text-violet-300 p-1 hover:bg-violet-500/20 rounded transition border-b border-transparent hover:border-violet-500/40"
-              : "text-neutral-400"
-          }`}
-          onClick={handleHeaderTimeClick}
-        >
-          {startStr} - {endStr}
-        </span>
+        <div className="flex items-center gap-2">
+          {nearestFrame && onInspectFrame && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onInspectFrame(nearestFrame);
+              }}
+              aria-label={`View screen at ${formatMsToTime(nearestFrame.timestamp)}`}
+              title={`View screen at ${formatMsToTime(nearestFrame.timestamp)}`}
+              className="w-7 h-4 rounded overflow-hidden border border-white/15 hover:border-violet-400 transition-colors cursor-pointer shrink-0"
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={nearestFrame.dataUrl}
+                alt=""
+                className="w-full h-full object-cover"
+              />
+            </button>
+          )}
+          <span
+            className={`font-mono text-[0.625rem] ${
+              !handleSeek && handlePlaySegment
+                ? "cursor-pointer text-neutral-500 hover:text-violet-300 p-1 hover:bg-violet-500/20 rounded transition border-b border-transparent hover:border-violet-500/40"
+                : "text-neutral-400"
+            }`}
+            onClick={handleHeaderTimeClick}
+          >
+            {startStr} - {endStr}
+          </span>
+        </div>
       </div>
 
       {/* Body: Rendered words */}

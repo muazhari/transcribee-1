@@ -20,6 +20,7 @@ export interface ConfigState {
   translationLanguageA: string;
   translationLanguageB: string;
   enableKeepAwake: boolean;
+  enableScreenVideo: boolean;
 }
 
 export const initialConfigState: ConfigState = {
@@ -38,6 +39,7 @@ export const initialConfigState: ConfigState = {
   translationLanguageA: "en",
   translationLanguageB: "id",
   enableKeepAwake: true,
+  enableScreenVideo: false,
 };
 
 export const configSlice = createSlice({

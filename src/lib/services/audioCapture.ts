@@ -45,6 +45,7 @@ export class AudioCaptureManager {
   private processorNode: AudioWorkletNode | null = null;
   private micSource: MediaStreamAudioSourceNode | null = null;
   private speakerSource: MediaStreamAudioSourceNode | null = null;
+  private mixedAudioDest: MediaStreamAudioDestinationNode | null = null;
   private sessionId: string | null = null;
   private recordedSamples: number = 0;
   private offsetTimestamp: number = 0;
@@ -58,6 +59,14 @@ export class AudioCaptureManager {
 
   get isRunning(): boolean {
     return this.isCapturing;
+  }
+
+  getDisplayStream(): MediaStream | null {
+    return this.speakerStream;
+  }
+
+  getMixedAudioTrack(): MediaStreamTrack | null {
+    return this.mixedAudioDest?.stream.getAudioTracks()[0] ?? null;
   }
 
   getRecordedDurationMs(): number {
@@ -81,6 +90,7 @@ export class AudioCaptureManager {
     onAudioData: (data: Int16Array) => void,
     offsetTimestamp: number = 0,
     onTrackEnded?: () => void,
+    captureVideo: boolean = false,
   ): Promise<void> {
     if (typeof window === "undefined") return;
 
@@ -154,7 +164,13 @@ export class AudioCaptureManager {
       if (getSpeaker) {
         this.speakerStream = await navigator.mediaDevices.getDisplayMedia({
           audio: true,
-          video: { width: 1, height: 1 },
+          video: captureVideo
+            ? {
+                frameRate: { ideal: 15, max: 30 },
+                width: { ideal: 1280 },
+                height: { ideal: 720 },
+              }
+            : { width: 1, height: 1 },
         });
         if (this.speakerStream.getAudioTracks().length === 0) {
           throw new Error(
@@ -228,7 +244,12 @@ export class AudioCaptureManager {
         "audio-processor",
       );
 
-      // Connect sources to the processor
+      // Connect sources to the processor (and optional mixed destination for screen video)
+      if (typeof this.audioContext.createMediaStreamDestination === "function") {
+        this.mixedAudioDest = this.audioContext.createMediaStreamDestination();
+        this.micSource?.connect(this.mixedAudioDest);
+        this.speakerSource?.connect(this.mixedAudioDest);
+      }
       this.micSource?.connect(this.processorNode);
       this.speakerSource?.connect(this.processorNode);
       this.processorNode.connect(this.audioContext.destination);
@@ -271,6 +292,7 @@ export class AudioCaptureManager {
     this.micSource = null;
     this.speakerSource?.disconnect();
     this.speakerSource = null;
+    this.mixedAudioDest = null;
     this.flushPcm();
 
     // 3. Stop hardware streams without firing unexpected-end callbacks

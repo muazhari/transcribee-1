@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from "react";
 import { useAppDispatch, useAppSelector } from "../lib/store/storeHooks";
-import { db } from "../lib/services/db";
+import { db, VideoFrame } from "../lib/services/db";
 import {
   setSessions,
   setActiveSession,
@@ -97,13 +97,36 @@ export default function Home() {
   const isRecording = useAppSelector((state) => state.mediaControl.isRecording);
 
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [pinnedChatFrame, setPinnedChatFrame] = useState<VideoFrame | null>(
+    null,
+  );
+  const [pendingPlaybackSeekMs, setPendingPlaybackSeekMs] = useState<
+    number | null
+  >(null);
   const [activeTab, setActiveTab] = useState<
     "sessions" | "transcription" | "playback" | "chat"
   >("transcription");
 
   const openSettings = useCallback(() => setIsSettingsOpen(true), []);
-  const { startRecording, stopRecording, applyLiveConfig } =
-    useRecordingSession(openSettings);
+  const {
+    startRecording,
+    stopRecording,
+    applyLiveConfig,
+    toggleScreenVideo,
+    captureScreenMoment,
+  } = useRecordingSession(openSettings);
+
+  const handleAskAiAboutFrame = useCallback((frame: VideoFrame) => {
+    setPinnedChatFrame(frame);
+    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+      setActiveTab("chat");
+    }
+  }, []);
+
+  const handleJumpToPlayback = useCallback((timestampMs: number) => {
+    setPendingPlaybackSeekMs(timestampMs);
+    setActiveTab("playback");
+  }, []);
 
   const {
     layoutRef,
@@ -144,6 +167,8 @@ export default function Home() {
       dispatch(setActiveSession(session));
       dispatch(setSessionId(session.id));
       dispatch(clearChatHistory());
+      setPinnedChatFrame(null);
+      setPendingPlaybackSeekMs(null);
       setActiveTab("transcription");
     } catch (e) {
       console.error("Failed to create new session:", e);
@@ -195,7 +220,11 @@ export default function Home() {
           <SessionPanel
             onNewSession={handleNewSession}
             openSettings={openSettings}
-            onSelectSession={() => setActiveTab("transcription")}
+            onSelectSession={() => {
+              setPinnedChatFrame(null);
+              setPendingPlaybackSeekMs(null);
+              setActiveTab("transcription");
+            }}
           />
         </div>
 
@@ -240,12 +269,20 @@ export default function Home() {
           </div>
 
           {activeTab === "playback" ? (
-            <PlaybackPanel />
+            <PlaybackPanel
+              initialSeekMs={pendingPlaybackSeekMs}
+              onInitialSeekHandled={() => setPendingPlaybackSeekMs(null)}
+              onAskAiAboutFrame={handleAskAiAboutFrame}
+            />
           ) : (
             <TranscriptPanel
               onRenameSession={handleRenameSession}
               startRecording={startRecording}
               stopRecording={stopRecording}
+              toggleScreenVideo={toggleScreenVideo}
+              captureScreenMoment={captureScreenMoment}
+              onAskAiAboutFrame={handleAskAiAboutFrame}
+              onJumpToPlayback={handleJumpToPlayback}
             />
           )}
         </div>
@@ -268,7 +305,10 @@ export default function Home() {
           }
           className={`${activeTab === "chat" ? "flex" : "max-lg:hidden"} lg:flex h-full shrink-0 w-full lg:w-[var(--panel-w)]`}
         >
-          <ChatPanel />
+          <ChatPanel
+            pinnedFrame={pinnedChatFrame}
+            onClearPinnedFrame={() => setPinnedChatFrame(null)}
+          />
         </div>
 
         {/* Settings Dialog */}

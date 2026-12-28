@@ -150,6 +150,7 @@ const settingsFormSchema = z.object({
   translationLanguageB: z.string(),
   audioRouting: z.enum(["mix", "mic-only", "speaker-only"]),
   enableKeepAwake: z.boolean(),
+  enableScreenVideo: z.boolean(),
 });
 
 type SettingsFormValues = z.infer<typeof settingsFormSchema>;
@@ -210,9 +211,12 @@ export default function SettingsDrawer({
       !hasDisplayMedia && values.audioRouting !== "mic-only"
         ? "mic-only"
         : values.audioRouting;
+    const enableScreenVideo = hasDisplayMedia
+      ? values.enableScreenVideo
+      : false;
 
     const prevConfig = config;
-    const updated = { ...values, audioRouting };
+    const updated = { ...values, audioRouting, enableScreenVideo };
     dispatch(updateConfig(updated));
     onCloseHandler();
     void onApplyLiveConfig(prevConfig, updated);
@@ -375,6 +379,12 @@ export default function SettingsDrawer({
             />
 
             <Checkbox label="Keep Alive" {...register("enableKeepAwake")} />
+
+            <Checkbox
+              label={`Screen Video${!hasDisplayMedia ? " (Not supported on this device)" : ""}`}
+              disabled={!hasDisplayMedia}
+              {...register("enableScreenVideo")}
+            />
 
             <Checkbox label="Translation" {...register("enableTranslation")} />
 

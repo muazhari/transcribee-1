@@ -56,19 +56,17 @@ test("Background & Sleep Keep-Alive: Screen Wake Lock, MediaSession, and Audio K
 
   // Open settings drawer and supply Soniox API key
   await page.locator("button[title='Open Settings']").click();
-  await expect(page.locator("text=System Configurations")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
 
   const sonioxInput = page.locator("input[placeholder='Enter Soniox API Key']");
   await sonioxInput.fill("mock_soniox_key");
 
   // Verify "Keep Awake & Background Resilience" checkbox is present and checked
-  const keepAwakeCheckbox = page.locator(
-    "text=Keep Awake & Background Resilience",
-  );
+  const keepAwakeCheckbox = page.getByText("Keep Alive", { exact: true });
   await expect(keepAwakeCheckbox).toBeVisible();
 
   // Save configurations
-  await page.locator("button:has-text('Save configurations')").click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
 
   // Create a new session
   await page.locator("button:has-text('+ New Session')").click();
@@ -145,7 +143,7 @@ test("Sleep Wake recovery: resumes AudioContext and maintains stream integrity",
   await page
     .locator("input[placeholder='Enter Soniox API Key']")
     .fill("mock_soniox_key");
-  await page.locator("button:has-text('Save configurations')").click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
 
   // Create session and start recording
   await page.locator("button:has-text('+ New Session')").click();
@@ -188,7 +186,7 @@ test("Unexpected STT WebSocket disconnection automatically reconnects with UI st
   await page
     .locator("input[placeholder='Enter Soniox API Key']")
     .fill("mock_soniox_key");
-  await page.locator("button:has-text('Save configurations')").click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
 
   // Create session and start recording
   await page.locator("button:has-text('+ New Session')").click();
@@ -225,7 +223,7 @@ test("Unexpected STT WebSocket disconnection automatically reconnects with UI st
   await expect(page.locator("button:has-text('Start Recording')")).toBeVisible();
 
   const reconnectedStart = await page.evaluate(async () => {
-    const req = indexedDB.open("TranscribeeDB", 1);
+    const req = indexedDB.open("TranscribeeDB");
     const db = await new Promise<IDBDatabase>((res) => {
       req.onsuccess = () => res(req.result);
     });
@@ -250,7 +248,7 @@ test("VisibilityChange to hidden triggers immediate IndexedDB save flush without
   await page
     .locator("input[placeholder='Enter Soniox API Key']")
     .fill("mock_soniox_key");
-  await page.locator("button:has-text('Save configurations')").click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
 
   // Create session and start recording
   await page.locator("button:has-text('+ New Session')").click();
@@ -275,7 +273,7 @@ test("VisibilityChange to hidden triggers immediate IndexedDB save flush without
   // Check that transcripts were flushed into IndexedDB immediately
   const transcriptCount = await page.evaluate(async () => {
     return new Promise<number>((resolve) => {
-      const req = indexedDB.open("TranscribeeDB", 1);
+      const req = indexedDB.open("TranscribeeDB");
       req.onsuccess = () => {
         const idb = req.result;
         try {

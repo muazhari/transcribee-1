@@ -14,7 +14,7 @@ test("Reload mid-recording does not leave the app stuck in recording state", asy
   // Save settings (these must survive the reload)
   await page.click('button[title="Open Settings"]');
   await page.fill('input[placeholder="Enter Soniox API Key"]', "test-key");
-  await page.click('button:has-text("Save configurations")');
+  await page.getByRole("button", { name: "Save", exact: true }).click();
 
   await page.click('button:has-text("New Session")');
   await page.click('button:has-text("Start Recording")');

@@ -22,17 +22,15 @@ test.describe("Mobile Responsive Layout Suite", () => {
       page.getByText(/Listening for transcription/i),
     ).toBeVisible();
 
-    // Switch to Playback Session tab on mobile
+    // Switch to Playback tab on mobile
     const mobileNav = page.locator("div.lg\\:hidden");
-    await mobileNav
-      .getByRole("button", { name: "🔊 Playback Session" })
-      .click();
+    await mobileNav.getByRole("button", { name: "🔊 Playback" }).click();
     await expect(
       page.getByText("No audio recorded for this session."),
     ).toBeVisible();
 
-    // Switch to AI Chat tab on mobile
-    await page.getByRole("button", { name: "🤖 AI Chat" }).click();
+    // Switch to Chat tab on mobile
+    await page.getByRole("button", { name: "🤖 Chat" }).click();
     await expect(
       page.getByPlaceholder("Type your question..."),
     ).toBeVisible();

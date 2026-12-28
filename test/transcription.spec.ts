@@ -23,7 +23,7 @@ test.describe("Live Transcription, Diarization & Scroll Pinning Suite", () => {
       "Please configure your Soniox API Key in Settings first.",
     );
     await expect(
-      page.getByRole("heading", { name: "System Configurations" }),
+      page.getByRole("heading", { name: "Settings" }),
     ).toBeVisible();
   });
 

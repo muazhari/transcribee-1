@@ -6,6 +6,8 @@ import { Session, db } from "../lib/services/db";
 import {
   setActiveSession,
   removeSessionFromList,
+  setSessionVideoFrames,
+  setSessionHasVideo,
 } from "../lib/store/slices/persistenceSlice";
 import {
   setTranscripts,
@@ -56,18 +58,22 @@ export default function SessionPanel({
 
     // Fetch transcripts and Chats from DB, ignoring stale responses if user switched again
     try {
-      const transcripts = await db.getTranscripts(session.id);
+      const [transcripts, chats, videoFrames, hasVideo] = await Promise.all([
+        db.getTranscripts(session.id),
+        db.getChatPairs(session.id),
+        db.getVideoFrames(session.id),
+        db.hasVideoChunks(session.id),
+      ]);
       if (selectedSessionIdRef.current !== session.id) return;
       dispatch(setTranscripts(transcripts));
-
-      const chats = await db.getChatPairs(session.id);
-      if (selectedSessionIdRef.current !== session.id) return;
 
       const chatMessages = chats.flatMap((chat) => [
         { role: "user" as const, content: chat.question },
         { role: "assistant" as const, content: chat.answer },
       ]);
       dispatch(setChatHistory(chatMessages));
+      dispatch(setSessionVideoFrames(videoFrames));
+      dispatch(setSessionHasVideo(hasVideo));
 
       if (onSelectSession) {
         onSelectSession();

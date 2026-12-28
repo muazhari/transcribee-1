@@ -9,7 +9,13 @@ import {
   GEMINI_MODELS,
   SYSTEM_PROMPT_PREFIX,
 } from "../lib/services/gemini";
-import { db, Transcript } from "../lib/services/db";
+import { db, Transcript, VideoFrame } from "../lib/services/db";
+import {
+  MAX_CHAT_VIDEO_FRAMES,
+  selectContextFrames,
+  TOKENS_PER_VIDEO_FRAME,
+} from "../lib/services/screenVideo";
+import { formatMsToTime } from "../lib/utils/transcriptUtils";
 import {
   appendChatMessage,
   clearChatHistory,
@@ -35,6 +41,7 @@ export function fitToTokenLimit(
   chatHistory: ChatTurn[],
   question: string,
   tokenLimit: number,
+  extraTokens: number = 0,
 ) {
   const tokensFor = (t: number, c: number) => {
     const chatLen =
@@ -49,7 +56,7 @@ export function fitToTokenLimit(
       chatLen +
       1 +
       question.length;
-    return Math.ceil(totalChars / 4);
+    return Math.ceil(totalChars / 4) + extraTokens;
   };
   // Smallest index in [0, n] that satisfies fits() (fits is monotonic: dropping more never grows the prompt)
   const firstFit = (n: number, fits: (i: number) => boolean) => {
@@ -81,12 +88,21 @@ export function fitToTokenLimit(
   };
 }
 
-export default function ChatPanel() {
+interface ChatPanelProps {
+  pinnedFrame?: VideoFrame | null;
+  onClearPinnedFrame?: () => void;
+}
+
+export default function ChatPanel({
+  pinnedFrame = null,
+  onClearPinnedFrame,
+}: ChatPanelProps) {
   const dispatch = useAppDispatch();
 
   const activeSession = useAppSelector(
     (state) => state.persistence.activeSession,
   );
+  const videoFrames = useAppSelector((state) => state.persistence.videoFrames);
   const transcripts = useAppSelector(
     (state) => state.transcription.transcripts,
   );
@@ -97,6 +113,7 @@ export default function ChatPanel() {
 
   const [question, setQuestion] = useState("");
   const [streamedResponse, setStreamedResponse] = useState("");
+  const [includeScreenContext, setIncludeScreenContext] = useState(true);
   const containerRef = useRef<HTMLDivElement>(null);
 
   // Auto-scroll chat history
@@ -118,6 +135,19 @@ export default function ChatPanel() {
     [chatHistory],
   );
 
+  const contextFrames = useMemo(() => {
+    const base =
+      includeScreenContext && videoFrames.length > 0
+        ? selectContextFrames(videoFrames, MAX_CHAT_VIDEO_FRAMES)
+        : [];
+    if (pinnedFrame && !base.some((f) => f.id === pinnedFrame.id)) {
+      return [...base, pinnedFrame].sort((a, b) => a.timestamp - b.timestamp);
+    }
+    return base;
+  }, [includeScreenContext, videoFrames, pinnedFrame]);
+
+  const videoFrameTokens = contextFrames.length * TOKENS_PER_VIDEO_FRAME;
+
   const tokenLimit =
     GEMINI_MODELS[config.aiModel] ?? GEMINI_MODELS[DEFAULT_GEMINI_MODEL];
   const totalChars =
@@ -127,7 +157,7 @@ export default function ChatPanel() {
     chatHistoryCharLength +
     1 +
     question.length;
-  const tokenCount = Math.ceil(totalChars / 4);
+  const tokenCount = Math.ceil(totalChars / 4) + videoFrameTokens;
   const tokenPct = (tokenCount / tokenLimit) * 100;
   const tokenLimitExceeded = tokenPct >= 85;
   const tokenLimitTruncated = tokenPct >= 100;
@@ -170,7 +200,9 @@ export default function ChatPanel() {
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
+    const framesToSend = contextFrames;
     setQuestion("");
+    onClearPinnedFrame?.();
     dispatch(appendChatMessage({ role: "user", content: queryText }));
     dispatch(setLoading(true));
     setStreamedResponse("");
@@ -181,6 +213,7 @@ export default function ChatPanel() {
       chatHistory,
       queryText,
       tokenLimit,
+      framesToSend.length * TOKENS_PER_VIDEO_FRAME,
     );
     const contextText =
       generateSrtContent(fitted.transcripts) ||
@@ -196,6 +229,13 @@ export default function ChatPanel() {
           context: contextText,
           chatHistory: fitted.chatHistory,
           question: queryText,
+          videoFrames:
+            framesToSend.length > 0
+              ? framesToSend.map((f) => ({
+                  timestampMs: f.timestamp,
+                  dataUrl: f.dataUrl,
+                }))
+              : undefined,
           signal: controller.signal,
         },
         (chunk) => {
@@ -291,6 +331,9 @@ export default function ChatPanel() {
     "Summarize this transcript",
     "What are the main action items?",
     "Compare what each speaker said",
+    ...(videoFrames.length > 0
+      ? ["Explain what was shown on screen"]
+      : []),
   ];
 
   if (!activeSession) {
@@ -318,6 +361,32 @@ export default function ChatPanel() {
           </Button>
         )}
       </div>
+
+      {/* Screen Context Toggle Bar */}
+      {videoFrames.length > 0 && (
+        <div className="px-6 py-2 border-b border-white/10 bg-neutral-900/50 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            aria-pressed={includeScreenContext}
+            onClick={() => setIncludeScreenContext((prev) => !prev)}
+            className={`flex items-center gap-2 text-xs font-semibold px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
+              includeScreenContext
+                ? "bg-violet-600/20 border-violet-500/40 text-violet-200 hover:bg-violet-600/30"
+                : "bg-neutral-900 border-white/10 text-neutral-400 hover:text-white"
+            }`}
+          >
+            <span>🖥️</span>
+            <span>Screen Context</span>
+            <span className="text-[0.625rem] px-1.5 py-0.5 rounded-full bg-black/30 font-mono">
+              {includeScreenContext
+                ? videoFrames.length > MAX_CHAT_VIDEO_FRAMES
+                  ? `${Math.min(videoFrames.length, MAX_CHAT_VIDEO_FRAMES)} / ${videoFrames.length} frames`
+                  : `${videoFrames.length} ${videoFrames.length === 1 ? "frame" : "frames"}`
+                : "Off"}
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* Warnings & Notices */}
       {tokenLimitTruncated && (
@@ -386,7 +455,28 @@ export default function ChatPanel() {
       </div>
 
       {/* Input */}
-      <div className="p-4 border-t border-white/10 bg-neutral-950">
+      <div className="p-4 border-t border-white/10 bg-neutral-950 flex flex-col gap-2">
+        {pinnedFrame && (
+          <div className="flex items-center gap-2.5 p-2 rounded-lg bg-neutral-900 border border-violet-500/30">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={pinnedFrame.dataUrl}
+              alt={`Pinned screen at ${formatMsToTime(pinnedFrame.timestamp)}`}
+              className="w-14 aspect-video object-cover rounded border border-white/10 shrink-0"
+            />
+            <span className="text-xs text-violet-200 font-medium truncate flex-1">
+              Pinned screen @ {formatMsToTime(pinnedFrame.timestamp)}
+            </span>
+            <button
+              type="button"
+              onClick={() => onClearPinnedFrame?.()}
+              aria-label="Remove pinned screen"
+              className="text-neutral-400 hover:text-white text-xs px-1.5 py-0.5 rounded hover:bg-white/10 cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+        )}
         <form
           onSubmit={(e) => {
             e.preventDefault();

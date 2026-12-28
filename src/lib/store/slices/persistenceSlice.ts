@@ -1,14 +1,18 @@
 import { createSlice, PayloadAction } from "@reduxjs/toolkit";
-import { Session } from "../../services/db";
+import { Session, VideoFrame } from "../../services/db";
 
 export interface PersistenceState {
   sessions: Session[];
   activeSession: Session | null;
+  videoFrames: VideoFrame[];
+  hasVideo: boolean;
 }
 
 const initialState: PersistenceState = {
   sessions: [],
   activeSession: null,
+  videoFrames: [],
+  hasVideo: false,
 };
 
 export const persistenceSlice = createSlice({
@@ -19,7 +23,13 @@ export const persistenceSlice = createSlice({
       state.sessions = action.payload;
     },
     setActiveSession: (state, action: PayloadAction<Session | null>) => {
+      const prevId = state.activeSession?.id;
+      const nextId = action.payload?.id;
       state.activeSession = action.payload;
+      if (prevId !== nextId) {
+        state.videoFrames = [];
+        state.hasVideo = false;
+      }
       if (action.payload) {
         const idx = state.sessions.findIndex((s) => s.id === action.payload!.id);
         if (idx !== -1) state.sessions[idx] = action.payload;
@@ -32,7 +42,23 @@ export const persistenceSlice = createSlice({
       state.sessions = state.sessions.filter((s) => s.id !== action.payload);
       if (state.activeSession?.id === action.payload) {
         state.activeSession = null;
+        state.videoFrames = [];
+        state.hasVideo = false;
       }
+    },
+    setSessionVideoFrames: (state, action: PayloadAction<VideoFrame[]>) => {
+      state.videoFrames = [...action.payload].sort(
+        (a, b) => a.timestamp - b.timestamp,
+      );
+    },
+    addSessionVideoFrame: (state, action: PayloadAction<VideoFrame>) => {
+      if (!state.videoFrames.some((f) => f.id === action.payload.id)) {
+        state.videoFrames.push(action.payload);
+        state.videoFrames.sort((a, b) => a.timestamp - b.timestamp);
+      }
+    },
+    setSessionHasVideo: (state, action: PayloadAction<boolean>) => {
+      state.hasVideo = action.payload;
     },
   },
 });
@@ -42,5 +68,8 @@ export const {
   setActiveSession,
   addSessionToList,
   removeSessionFromList,
+  setSessionVideoFrames,
+  addSessionVideoFrame,
+  setSessionHasVideo,
 } = persistenceSlice.actions;
 export default persistenceSlice.reducer;
