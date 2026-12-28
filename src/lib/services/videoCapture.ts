@@ -11,6 +11,7 @@ import {
 export const TOKENS_PER_VIDEO_FRAME = 258;
 
 export const VIDEO_CONTEXT_RATIOS = [
+  { value: 0, label: "Off (0%)" },
   { value: 0.1, label: "10%" },
   { value: 0.25, label: "25%" },
   { value: 0.5, label: "50%" },

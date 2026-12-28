@@ -13,6 +13,7 @@ No intermediary backend required. Connects directly to Soniox for real-time spee
 | **Desktop Workspace**<br>![Desktop Workspace](public/screenshots/main_app.png) | Resizable three-pane layout with session history, Live/Playback/Export tabs, and streaming AI chat. |
 | **Live Transcription & Translation**<br>![Live Transcription](public/screenshots/transcription.png) | Diarized speaker blocks, concurrent translations, live stream status, and click-to-play word audio. |
 | **Playback & Scrubbing**<br>![Audio Playback](public/screenshots/playback.png) | Synced WAV/WebM playback with 0.5x–2.0x speed, ±5s skip, `CC` captions, PiP, and auto-scrolling transcripts. |
+| **Export**<br>![Export Panel](public/screenshots/export.png) | Export `.wav`, `.webm` (multi-part stitching & optional embedded subtitles), `.srt`, and `.json`. |
 | **System Configurations**<br>![System Configurations](public/screenshots/settings.png) | Slide-out drawer for API keys, models, thinking level, 60 language hints, translation, audio routing, keep-awake, and video capture source. |
 | **Mobile Layout**<br>![Mobile Interface](public/screenshots/mobile_view.png) | Responsive 5-tab navigation: Home, Live, Playback, Export, and Chat. |
 

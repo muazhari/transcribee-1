@@ -31,7 +31,7 @@ export default function ExportPanel() {
   const [dbVideoPartCount, setDbVideoPartCount] = useState(0);
   const [exportingAudio, setExportingAudio] = useState(false);
   const [exportingVideo, setExportingVideo] = useState(false);
-  const [includeSubtitles, setIncludeSubtitles] = useState(false);
+  const [includeSubtitles, setIncludeSubtitles] = useState(true);
   const [stitchVideoParts, setStitchVideoParts] = useState(true);
 
   const activeSessionId = activeSession?.id;
@@ -87,8 +87,7 @@ export default function ExportPanel() {
 
   const videoPartCount = Math.max(dbVideoPartCount, videoRanges.length);
   const effectiveHasVideo = hasVideo || videoPartCount > 0;
-  const effectiveIncludeSubtitles =
-    includeSubtitles && transcripts.length > 0;
+  const effectiveIncludeSubtitles = includeSubtitles && transcripts.length > 0;
 
   const handleExportAudio = async () => {
     setExportingAudio(true);
@@ -223,19 +222,6 @@ export default function ExportPanel() {
             >
               <button
                 type="button"
-                aria-pressed={!effectiveIncludeSubtitles}
-                onClick={() => setIncludeSubtitles(false)}
-                disabled={exportingVideo}
-                className={`flex-1 sm:flex-initial px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer disabled:opacity-50 ${
-                  !effectiveIncludeSubtitles
-                    ? "bg-violet-600 text-white"
-                    : "text-neutral-400 hover:text-white"
-                }`}
-              >
-                Without Subtitles
-              </button>
-              <button
-                type="button"
                 aria-pressed={effectiveIncludeSubtitles}
                 onClick={() => setIncludeSubtitles(true)}
                 disabled={exportingVideo || transcripts.length === 0}
@@ -252,13 +238,26 @@ export default function ExportPanel() {
               >
                 With Subtitles
               </button>
+              <button
+                type="button"
+                aria-pressed={!effectiveIncludeSubtitles}
+                onClick={() => setIncludeSubtitles(false)}
+                disabled={exportingVideo}
+                className={`flex-1 sm:flex-initial px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer disabled:opacity-50 ${
+                  !effectiveIncludeSubtitles
+                    ? "bg-violet-600 text-white"
+                    : "text-neutral-400 hover:text-white"
+                }`}
+              >
+                Without Subtitles
+              </button>
             </div>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
             <Button
               type="button"
-              variant="primary"
+              variant="secondary"
               size="sm"
               className="!rounded-xl"
               disabled={exportingVideo}

@@ -117,12 +117,31 @@ export default function ChatPanel({
 
   const [question, setQuestion] = useState("");
   const [streamedResponse, setStreamedResponse] = useState("");
-  const [includeVideoContext, setIncludeVideoContext] = useState(true);
   const [videoContextRatio, setVideoContextRatio] = useState<number>(
     DEFAULT_VIDEO_CONTEXT_RATIO,
   );
+  const [ratioInput, setRatioInput] = useState<string>(
+    String(Math.round(DEFAULT_VIDEO_CONTEXT_RATIO * 100)),
+  );
+  const [ratioMenuOpen, setRatioMenuOpen] = useState(false);
+  const ratioComboRef = useRef<HTMLDivElement>(null);
   const [pastedImages, setPastedImages] = useState<PastedImage[]>([]);
   const containerRef = useRef<HTMLDivElement>(null);
+
+  // Close video context ratio menu on outside click
+  useEffect(() => {
+    if (!ratioMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (
+        ratioComboRef.current &&
+        !ratioComboRef.current.contains(e.target as Node)
+      ) {
+        setRatioMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    return () => document.removeEventListener("mousedown", handlePointerDown);
+  }, [ratioMenuOpen]);
 
   // Auto-scroll chat history
   useEffect(() => {
@@ -150,14 +169,14 @@ export default function ChatPanel({
 
   const contextFrames = useMemo(() => {
     const base =
-      includeVideoContext && videoFrames.length > 0
+      maxContextFrames > 0 && videoFrames.length > 0
         ? selectContextFrames(videoFrames, maxContextFrames)
         : [];
     if (pinnedFrame && !base.some((f) => f.id === pinnedFrame.id)) {
       return [...base, pinnedFrame].sort((a, b) => a.timestamp - b.timestamp);
     }
     return base;
-  }, [includeVideoContext, videoFrames, maxContextFrames, pinnedFrame]);
+  }, [videoFrames, maxContextFrames, pinnedFrame]);
 
   const imageTokens =
     (contextFrames.length + pastedImages.length) * TOKENS_PER_VIDEO_FRAME;
@@ -437,46 +456,111 @@ export default function ChatPanel({
       {videoFrames.length > 0 && (
         <div
           aria-label="Video context"
-          className="px-6 py-2.5 border-b border-white/10 bg-neutral-900/50 flex items-center justify-between gap-3"
+          className="px-6 py-2 border-b border-white/10 bg-neutral-900/50 flex items-center justify-between gap-3"
         >
-          <button
-            type="button"
-            aria-pressed={includeVideoContext}
-            onClick={() => setIncludeVideoContext((prev) => !prev)}
-            className={`flex items-center gap-2 text-xs font-semibold px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
-              includeVideoContext
-                ? "bg-violet-600/20 border-violet-500/40 text-violet-200 hover:bg-violet-600/30"
-                : "bg-neutral-900 border-white/10 text-neutral-400 hover:text-white"
-            }`}
-          >
-            <span>🎬</span>
-            <span>Video Context</span>
-            <span className="text-[0.625rem] px-1.5 py-0.5 rounded-full bg-black/30 font-mono">
-              {includeVideoContext
-                ? maxContextFrames < videoFrames.length
-                  ? `${maxContextFrames} / ${videoFrames.length} frames`
-                  : `${videoFrames.length} ${videoFrames.length === 1 ? "frame" : "frames"}`
-                : "Off"}
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-xs">🎬</span>
+            <span className="text-xs font-medium text-neutral-300 truncate">
+              Video Context
             </span>
-          </button>
-          {includeVideoContext ? (
-            <select
-              aria-label="Video context frame ratio"
-              value={videoContextRatio}
-              onChange={(e) => setVideoContextRatio(Number(e.target.value))}
-              className="bg-neutral-900 border border-white/10 rounded-md px-2 py-1 text-[0.6875rem] text-neutral-200 focus:outline-none focus:border-violet-500 cursor-pointer shrink-0"
+            <span
+              className={`text-[0.625rem] px-1.5 py-0.5 rounded-full font-mono shrink-0 ${
+                maxContextFrames > 0
+                  ? "bg-violet-600/20 text-violet-200 border border-violet-500/30"
+                  : "bg-neutral-800 text-neutral-500 border border-white/5"
+              }`}
             >
-              {VIDEO_CONTEXT_RATIOS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <span className="text-[0.6875rem] text-neutral-500 truncate">
-              Excluded
+              {maxContextFrames === 0
+                ? "Off"
+                : maxContextFrames < videoFrames.length
+                  ? `${maxContextFrames} / ${videoFrames.length} frames`
+                  : `${videoFrames.length} ${videoFrames.length === 1 ? "frame" : "frames"}`}
             </span>
-          )}
+          </div>
+          <div ref={ratioComboRef} className="relative shrink-0">
+            <div className="flex items-center gap-1 bg-neutral-900 border border-white/10 rounded-md px-2 py-1 focus-within:border-violet-500">
+              <input
+                type="number"
+                min={0}
+                max={100}
+                step="any"
+                aria-label="Video context frame ratio"
+                aria-expanded={ratioMenuOpen}
+                aria-haspopup="listbox"
+                value={ratioInput}
+                onFocus={() => setRatioMenuOpen(true)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" || e.key === "Enter") {
+                    setRatioMenuOpen(false);
+                    if (e.key === "Escape") {
+                      (e.target as HTMLInputElement).blur();
+                    }
+                  }
+                }}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setRatioInput(raw);
+                  if (raw.trim() === "") {
+                    setVideoContextRatio(0);
+                    return;
+                  }
+                  const parsed = Number(raw);
+                  if (Number.isFinite(parsed)) {
+                    setVideoContextRatio(
+                      Math.max(0, Math.min(100, parsed)) / 100,
+                    );
+                  }
+                }}
+                onBlur={() => {
+                  const pct = Math.round(videoContextRatio * 1000) / 10;
+                  setRatioInput(String(pct));
+                }}
+                className="w-10 bg-transparent text-[0.6875rem] text-neutral-200 text-right font-mono focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+              />
+              <span className="text-[0.6875rem] text-neutral-400 select-none">
+                %
+              </span>
+              <button
+                type="button"
+                aria-label="Toggle ratio presets"
+                onClick={() => setRatioMenuOpen((prev) => !prev)}
+                className="text-neutral-400 hover:text-neutral-200 pl-0.5 text-[0.5625rem] leading-none cursor-pointer"
+              >
+                {ratioMenuOpen ? "▲" : "▼"}
+              </button>
+            </div>
+            {ratioMenuOpen && (
+              <ul
+                role="listbox"
+                aria-label="Video context frame ratio presets"
+                className="absolute right-0 mt-1 w-28 z-20 rounded-md bg-neutral-900 border border-white/15 shadow-lg py-1"
+              >
+                {VIDEO_CONTEXT_RATIOS.map((opt) => {
+                  const pct = Math.round(opt.value * 100);
+                  const isActive = Math.abs(videoContextRatio - opt.value) < 1e-6;
+                  return (
+                    <li key={opt.value} role="option" aria-selected={isActive}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setVideoContextRatio(opt.value);
+                          setRatioInput(String(pct));
+                          setRatioMenuOpen(false);
+                        }}
+                        className={`w-full text-left px-2.5 py-1 text-[0.6875rem] cursor-pointer transition-colors ${
+                          isActive
+                            ? "bg-violet-600/30 text-violet-200 font-semibold"
+                            : "text-neutral-200 hover:bg-white/10"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
         </div>
       )}
 

@@ -807,18 +807,33 @@ test.describe("Video Capture Suite", () => {
 
     await page.getByText("Multimodal Chat Session").click();
 
-    // Video Context toggle is NOT inside Token Load header, it lives in its own section
+    // Video Context section is NOT inside Token Load header, it lives in its own section
     const tokenHeader = page.locator("div.border-b", { hasText: "Token Load" }).first();
     await expect(
-      tokenHeader.getByRole("button", { name: /Video Context/i }),
+      tokenHeader.getByText(/Video Context/i),
     ).toHaveCount(0);
     const videoContextSection = page.locator('[aria-label="Video context"]');
-    const ctxToggle = videoContextSection.getByRole("button", {
-      name: /Video Context/i,
+    const ratioInput = videoContextSection.getByLabel(
+      "Video context frame ratio",
+    );
+    await expect(videoContextSection).toBeVisible();
+    await expect(videoContextSection).toContainText("1 frame");
+    await expect(ratioInput).toHaveValue("25");
+
+    // Preset dropdown shows all options regardless of current value
+    await videoContextSection
+      .getByRole("button", { name: "Toggle ratio presets" })
+      .click();
+    const presetList = videoContextSection.getByRole("listbox", {
+      name: "Video context frame ratio presets",
     });
-    await expect(ctxToggle).toBeVisible();
-    await expect(ctxToggle).toContainText("1 frame");
-    await expect(ctxToggle).toHaveAttribute("aria-pressed", "true");
+    await expect(presetList).toBeVisible();
+    for (const label of ["Off (0%)", "10%", "25%", "50%", "75%", "All (100%)"]) {
+      await expect(presetList.getByRole("option", { name: label })).toBeVisible();
+    }
+    await presetList.getByRole("option", { name: "All (100%)" }).click();
+    await expect(ratioInput).toHaveValue("100");
+    await expect(presetList).toBeHidden();
 
     // 1. Send with Video Context ON -> request includes inlineData + [Video frame at ...]
     await page
@@ -845,10 +860,9 @@ test.describe("Video Capture Suite", () => {
       ),
     ).toBe(true);
 
-    // 2. Toggle Video Context OFF -> paste image from clipboard -> sends pasted image!
-    await ctxToggle.click();
-    await expect(ctxToggle).toHaveAttribute("aria-pressed", "false");
-    await expect(ctxToggle).toContainText("Off");
+    // 2. Set Video Context ratio to 0% -> paste image from clipboard -> sends pasted image!
+    await ratioInput.fill("0");
+    await expect(videoContextSection).toContainText("Off");
 
     const input = page.getByPlaceholder("Type your question...");
     await input.evaluate((el) => {
