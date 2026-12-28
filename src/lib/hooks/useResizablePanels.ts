@@ -1,23 +1,93 @@
 import { useState, useEffect, useRef } from "react";
 
+export type PanelKey = "left" | "main" | "right";
+export type CollapsedPanels = Record<PanelKey, boolean>;
+
 const DEFAULT_LEFT_WIDTH = 320;
 const DEFAULT_RIGHT_WIDTH = 384;
 export const MIN_LEFT_WIDTH = 220;
 export const MIN_RIGHT_WIDTH = 260;
 const MIN_MAIN_WIDTH = 320;
+export const COLLAPSED_RAIL_WIDTH = 40;
 const KEYBOARD_RESIZE_STEP = 16;
 
 function clampPanelWidth(
   value: number,
   minWidth: number,
-  otherPanelWidth: number,
+  otherReserved: number,
   containerWidth: number,
 ) {
   const maxWidth =
     containerWidth > 0
-      ? Math.max(minWidth, containerWidth - otherPanelWidth - MIN_MAIN_WIDTH)
+      ? Math.max(minWidth, containerWidth - otherReserved)
       : value;
   return Math.round(Math.min(Math.max(value, minWidth), maxWidth));
+}
+
+export function getOtherReservedWidth(
+  side: "left" | "right",
+  widths: { left: number; right: number },
+  collapsed: CollapsedPanels,
+) {
+  if (side === "left") {
+    if (!collapsed.main) {
+      return (
+        MIN_MAIN_WIDTH +
+        (collapsed.right ? COLLAPSED_RAIL_WIDTH : widths.right)
+      );
+    }
+    return collapsed.right ? 0 : COLLAPSED_RAIL_WIDTH + MIN_RIGHT_WIDTH;
+  }
+  return (
+    MIN_MAIN_WIDTH + (collapsed.left ? COLLAPSED_RAIL_WIDTH : widths.left)
+  );
+}
+
+export function clampOpenWidths(
+  widths: { left: number; right: number },
+  collapsed: CollapsedPanels,
+  containerWidth: number,
+) {
+  if (containerWidth < 1024) return widths;
+  if (!collapsed.left && !collapsed.main && !collapsed.right) {
+    if (widths.left + widths.right <= containerWidth - MIN_MAIN_WIDTH) {
+      return widths;
+    }
+    const left = clampPanelWidth(
+      widths.left,
+      MIN_LEFT_WIDTH,
+      widths.right + MIN_MAIN_WIDTH,
+      containerWidth,
+    );
+    const right = clampPanelWidth(
+      widths.right,
+      MIN_RIGHT_WIDTH,
+      left + MIN_MAIN_WIDTH,
+      containerWidth,
+    );
+    return left === widths.left && right === widths.right
+      ? widths
+      : { left, right };
+  }
+  if (!collapsed.left && (!collapsed.main || !collapsed.right)) {
+    const left = clampPanelWidth(
+      widths.left,
+      MIN_LEFT_WIDTH,
+      getOtherReservedWidth("left", widths, collapsed),
+      containerWidth,
+    );
+    return left === widths.left ? widths : { ...widths, left };
+  }
+  if (!collapsed.right && !collapsed.main) {
+    const right = clampPanelWidth(
+      widths.right,
+      MIN_RIGHT_WIDTH,
+      getOtherReservedWidth("right", widths, collapsed),
+      containerWidth,
+    );
+    return right === widths.right ? widths : { ...widths, right };
+  }
+  return widths;
 }
 
 export function useResizablePanels() {
@@ -26,6 +96,12 @@ export function useResizablePanels() {
     left: DEFAULT_LEFT_WIDTH,
     right: DEFAULT_RIGHT_WIDTH,
   });
+  const [collapsed, setCollapsed] = useState<CollapsedPanels>({
+    left: false,
+    main: false,
+    right: false,
+  });
+  const collapsedRef = useRef(collapsed);
   const [dragging, setDragging] = useState<"left" | "right" | null>(null);
   const dragRef = useRef<{
     side: "left" | "right";
@@ -37,23 +113,43 @@ export function useResizablePanels() {
     const clampToViewport = () => {
       const width = layoutRef.current?.clientWidth ?? 0;
       if (width < 1024) return;
-      setPanelWidths((prev) => {
-        if (prev.left + prev.right <= width - MIN_MAIN_WIDTH) return prev;
-        const left = clampPanelWidth(
-          prev.left,
-          MIN_LEFT_WIDTH,
-          prev.right,
-          width,
-        );
-        const right = clampPanelWidth(prev.right, MIN_RIGHT_WIDTH, left, width);
-        return left === prev.left && right === prev.right
-          ? prev
-          : { left, right };
-      });
+      setPanelWidths((prev) =>
+        clampOpenWidths(prev, collapsedRef.current, width),
+      );
     };
     window.addEventListener("resize", clampToViewport);
     return () => window.removeEventListener("resize", clampToViewport);
   }, []);
+
+  const updateCollapsed = (
+    updater: (prev: CollapsedPanels) => CollapsedPanels,
+  ) => {
+    const prev = collapsedRef.current;
+    const next = updater(prev);
+    // Keep at least one pane expanded so the user is never stranded.
+    if (next.left && next.main && next.right) return;
+    if (
+      next.left === prev.left &&
+      next.main === prev.main &&
+      next.right === prev.right
+    ) {
+      return;
+    }
+    collapsedRef.current = next;
+    setCollapsed(next);
+    const width = layoutRef.current?.clientWidth ?? 0;
+    if (width >= 1024) {
+      setPanelWidths((w) => clampOpenWidths(w, next, width));
+    }
+  };
+
+  const toggleCollapse = (panel: PanelKey) =>
+    updateCollapsed((prev) => ({ ...prev, [panel]: !prev[panel] }));
+
+  const expandPanel = (panel: PanelKey) =>
+    updateCollapsed((prev) =>
+      prev[panel] ? { ...prev, [panel]: false } : prev,
+    );
 
   const startResize = (
     side: "left" | "right",
@@ -83,7 +179,7 @@ export function useResizablePanels() {
             left: clampPanelWidth(
               drag.startWidth + delta,
               MIN_LEFT_WIDTH,
-              prev.right,
+              getOtherReservedWidth("left", prev, collapsedRef.current),
               containerWidth,
             ),
           }
@@ -92,7 +188,7 @@ export function useResizablePanels() {
             right: clampPanelWidth(
               drag.startWidth + delta,
               MIN_RIGHT_WIDTH,
-              prev.left,
+              getOtherReservedWidth("right", prev, collapsedRef.current),
               containerWidth,
             ),
           },
@@ -124,7 +220,7 @@ export function useResizablePanels() {
             left: clampPanelWidth(
               prev.left + delta,
               MIN_LEFT_WIDTH,
-              prev.right,
+              getOtherReservedWidth("left", prev, collapsedRef.current),
               containerWidth,
             ),
           }
@@ -133,7 +229,7 @@ export function useResizablePanels() {
             right: clampPanelWidth(
               prev.right + delta,
               MIN_RIGHT_WIDTH,
-              prev.left,
+              getOtherReservedWidth("right", prev, collapsedRef.current),
               containerWidth,
             ),
           },
@@ -143,7 +239,10 @@ export function useResizablePanels() {
   return {
     layoutRef,
     panelWidths,
+    collapsed,
     dragging,
+    toggleCollapse,
+    expandPanel,
     startResize,
     handleResizeMove,
     stopResize,

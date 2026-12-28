@@ -75,7 +75,7 @@ export default function PlaybackControls({
           value={currentTime}
           onChange={onTimelineChange}
           aria-label="Playback timeline"
-          className="flex-1 h-1.5 bg-neutral-800 rounded-lg appearance-none cursor-pointer accent-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
+          className="flex-1 min-w-0 h-1.5 bg-neutral-800 rounded-lg appearance-none cursor-pointer accent-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
         />
         <span className="text-[0.625rem] font-mono text-neutral-400 w-10 text-left">
           {formatTime(duration)}
@@ -124,7 +124,7 @@ export default function PlaybackControls({
           </Button>
         </div>
 
-        <div className="flex items-center justify-center gap-3 shrink-0 flex-wrap">
+        <div className="flex items-center justify-center gap-x-3 gap-y-2 min-w-0 max-w-full flex-wrap">
           {/* Speed Toggles */}
           <div className="flex flex-row flex-nowrap items-center justify-center gap-0.5 bg-neutral-900 border border-white/5 p-0.5 rounded-lg shrink-0">
             {([0.5, 1.0, 1.25, 1.5, 2.0] as const).map((rate) => (

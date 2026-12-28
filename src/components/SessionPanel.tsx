@@ -30,12 +30,16 @@ interface SessionPanelProps {
   onNewSession: () => void;
   openSettings: () => void;
   onSelectSession?: () => void;
+  onCollapse?: () => void;
+  disableCollapse?: boolean;
 }
 
 export default function SessionPanel({
   onNewSession,
   openSettings,
   onSelectSession,
+  onCollapse,
+  disableCollapse = false,
 }: SessionPanelProps) {
   const dispatch = useAppDispatch();
   const sessions = useAppSelector((state) => state.persistence.sessions);
@@ -133,15 +137,47 @@ export default function SessionPanel({
             Transcribee
           </span>
         </div>
-        <Button
-          onClick={openSettings}
-          variant="secondary"
-          size="none"
-          className="shrink-0 !p-2 !rounded-lg"
-          title="Open Settings"
-        >
-          ⚙️
-        </Button>
+        <div className="flex items-center gap-1 shrink-0">
+          <Button
+            onClick={openSettings}
+            variant="secondary"
+            size="none"
+            className="shrink-0 !p-2 !rounded-lg"
+            title="Open Settings"
+          >
+            ⚙️
+          </Button>
+          {onCollapse && (
+            <Button
+              type="button"
+              onClick={onCollapse}
+              disabled={disableCollapse}
+              variant="icon"
+              size="none"
+              className="hidden lg:flex shrink-0 !p-2"
+              aria-label="Collapse sessions panel"
+              title={
+                disableCollapse
+                  ? "At least one panel must stay open"
+                  : "Collapse sessions panel"
+              }
+            >
+              <svg
+                className="w-4 h-4"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={2}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M5 5v14" />
+                <path d="m15 18-6-6 6-6" />
+              </svg>
+            </Button>
+          )}
+        </div>
       </div>
 
       {/* Action CTA */}

@@ -95,11 +95,15 @@ export function fitToTokenLimit(
 interface ChatPanelProps {
   pinnedFrame?: VideoFrame | null;
   onClearPinnedFrame?: () => void;
+  onCollapse?: () => void;
+  disableCollapse?: boolean;
 }
 
 export default function ChatPanel({
   pinnedFrame = null,
   onClearPinnedFrame,
+  onCollapse,
+  disableCollapse = false,
 }: ChatPanelProps) {
   const dispatch = useAppDispatch();
 
@@ -426,9 +430,45 @@ export default function ChatPanel({
     ...(videoFrames.length > 0 ? ["Explain what was shown in the video"] : []),
   ];
 
+  const collapseButton = onCollapse ? (
+    <Button
+      type="button"
+      onClick={onCollapse}
+      disabled={disableCollapse}
+      variant="icon"
+      size="none"
+      className="hidden lg:flex shrink-0 !p-2"
+      aria-label="Collapse chat panel"
+      title={
+        disableCollapse
+          ? "At least one panel must stay open"
+          : "Collapse chat panel"
+      }
+    >
+      <svg
+        className="w-4 h-4"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M19 5v14" />
+        <path d="m9 18 6-6-6-6" />
+      </svg>
+    </Button>
+  ) : null;
+
   if (!activeSession) {
     return (
-      <div className="w-full min-w-0 flex-1 h-full flex flex-col bg-neutral-900 lg:border-l border-white/10 text-white justify-center items-center p-8 text-neutral-500">
+      <div className="relative w-full min-w-0 flex-1 h-full flex flex-col bg-neutral-900 lg:border-l border-white/10 text-white justify-center items-center p-8 text-neutral-500">
+        {collapseButton && (
+          <div className="hidden lg:flex absolute top-4 right-4">
+            {collapseButton}
+          </div>
+        )}
         <span className="text-4xl mb-3">🤖</span>
         <h3 className="font-bold text-lg text-neutral-400">Ready to chat</h3>
         <p className="text-neutral-500 text-sm max-w-sm mt-1 text-center">
@@ -450,6 +490,7 @@ export default function ChatPanel({
             Clear
           </Button>
         )}
+        {collapseButton}
       </div>
 
       {/* Video Context Bar */}

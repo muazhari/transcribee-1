@@ -116,5 +116,90 @@ test.describe("Resizable Panels", () => {
       .locator("xpath=ancestor::div[2]")
       .boundingBox();
     expect(Math.round(sessionsBox!.width)).toBe(375);
+
+    // Collapse controls are also hidden on mobile
+    await expect(
+      page.getByRole("button", { name: "Collapse sessions panel" }),
+    ).toBeHidden();
+    await expect(
+      page.getByRole("button", { name: "Collapse main panel" }),
+    ).toBeHidden();
+    await expect(
+      page.getByRole("button", { name: "Collapse chat panel" }),
+    ).toBeHidden();
+  });
+
+  test("collapses and expands all three panes while keeping at least one open", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await setupMockEnvironment(page, { seedConfig: true });
+    await page.goto("/");
+
+    // Chat can be collapsed even before a session is selected
+    const collapseChat = page.getByRole("button", {
+      name: "Collapse chat panel",
+    });
+    const collapseSessions = page.getByRole("button", {
+      name: "Collapse sessions panel",
+    });
+    const collapseMain = page.getByRole("button", {
+      name: "Collapse main panel",
+    });
+
+    await expect(collapseSessions).toBeEnabled();
+    await expect(collapseMain).toBeEnabled();
+    await expect(collapseChat).toBeEnabled();
+
+    // Collapse sessions (left) -> rail appears (40px), left handle hides
+    await collapseSessions.click();
+    const expandSessions = page.getByRole("button", {
+      name: "Expand sessions panel",
+    });
+    await expect(expandSessions).toBeVisible();
+    expect(Math.round((await expandSessions.boundingBox())!.width)).toBe(40);
+    await expect(
+      page.getByRole("separator", { name: "Resize sessions panel" }),
+    ).toBeHidden();
+
+    // Collapse chat (right) -> only main remains open, its collapse button is disabled
+    await collapseChat.click();
+    const expandChat = page.getByRole("button", { name: "Expand chat panel" });
+    await expect(expandChat).toBeVisible();
+    expect(Math.round((await expandChat.boundingBox())!.width)).toBe(40);
+    await expect(
+      page.getByRole("separator", { name: "Resize chat panel" }),
+    ).toBeHidden();
+    await expect(collapseMain).toBeDisabled();
+
+    // Expand sessions, create a session, and collapse main -> right fills remaining space
+    await expandSessions.click();
+    await page.getByRole("button", { name: "+ New Session" }).click();
+    await expandChat.click();
+    await collapseMain.click();
+
+    const expandMain = page.getByRole("button", { name: "Expand main panel" });
+    await expect(expandMain).toBeVisible();
+    expect(Math.round((await expandMain.boundingBox())!.width)).toBe(40);
+    await expect(
+      page.getByRole("separator", { name: "Resize sessions panel" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("separator", { name: "Resize chat panel" }),
+    ).toBeHidden();
+
+    // Collapsing sessions leaves only chat open (disabled collapse button)
+    await collapseSessions.click();
+    await expect(collapseChat).toBeDisabled();
+
+    // Expanding main and sessions restores full 3-pane desktop layout
+    await expandMain.click();
+    await expandSessions.click();
+    await expect(
+      page.getByRole("separator", { name: "Resize sessions panel" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("separator", { name: "Resize chat panel" }),
+    ).toBeVisible();
   });
 });

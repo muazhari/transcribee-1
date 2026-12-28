@@ -33,6 +33,13 @@ import {
   stitchWebmSegments,
 } from "../src/lib/utils/webmSubtitles";
 import { VideoChunk, VideoFrame } from "../src/lib/services/db";
+import {
+  clampOpenWidths,
+  COLLAPSED_RAIL_WIDTH,
+  getOtherReservedWidth,
+  MIN_LEFT_WIDTH,
+  MIN_RIGHT_WIDTH,
+} from "../src/lib/hooks/useResizablePanels";
 
 function makeTranscript(
   id: string,
@@ -916,5 +923,56 @@ describe("webmSubtitles", () => {
     assert.ok(text.includes("Speaker 1: Part one line"));
     assert.ok(text.includes("Speaker 2: Part two line"));
     assert.ok(!text.includes("Gap line"));
+  });
+});
+
+describe("useResizablePanels helpers", () => {
+  test("reserves collapsed rail width and keeps open panes within viewport", () => {
+    const base = { left: 320, right: 384 };
+
+    assert.equal(
+      getOtherReservedWidth("left", base, {
+        left: false,
+        main: false,
+        right: true,
+      }),
+      320 + COLLAPSED_RAIL_WIDTH,
+    );
+    assert.equal(
+      getOtherReservedWidth("left", base, {
+        left: false,
+        main: true,
+        right: false,
+      }),
+      COLLAPSED_RAIL_WIDTH + MIN_RIGHT_WIDTH,
+    );
+    assert.equal(
+      getOtherReservedWidth("right", base, {
+        left: true,
+        main: false,
+        right: false,
+      }),
+      320 + COLLAPSED_RAIL_WIDTH,
+    );
+
+    // Expanding left when right is already wide clamps to preserve MIN_MAIN_WIDTH (320)
+    const clamped = clampOpenWidths(
+      { left: 320, right: 800 },
+      { left: false, main: false, right: false },
+      1280,
+    );
+    assert.equal(clamped.left, MIN_LEFT_WIDTH);
+    assert.equal(clamped.right, 1280 - MIN_LEFT_WIDTH - 320);
+
+    // With main collapsed, left clamps against collapsed rail + MIN_RIGHT_WIDTH
+    const clampedMainCollapsed = clampOpenWidths(
+      { left: 1100, right: 384 },
+      { left: false, main: true, right: false },
+      1280,
+    );
+    assert.equal(
+      clampedMainCollapsed.left,
+      1280 - COLLAPSED_RAIL_WIDTH - MIN_RIGHT_WIDTH,
+    );
   });
 });

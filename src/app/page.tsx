@@ -23,6 +23,7 @@ import TranscriptPanel from "../components/TranscriptPanel";
 import ChatPanel from "../components/ChatPanel";
 import PlaybackPanel from "../components/PlaybackPanel";
 import ExportPanel from "../components/ExportPanel";
+import Button from "../components/atoms/Button";
 
 const MOBILE_TABS = [
   { id: "sessions", label: "🏠 Home" },
@@ -94,6 +95,35 @@ function ResizeHandle({
   );
 }
 
+function CollapsedRail({
+  label,
+  icon,
+  ariaLabel,
+  borderClass,
+  onExpand,
+}: {
+  label: string;
+  icon: string;
+  ariaLabel: string;
+  borderClass: string;
+  onExpand: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onExpand}
+      aria-label={ariaLabel}
+      title={ariaLabel}
+      className={`hidden lg:flex flex-col items-center gap-3 w-10 h-full shrink-0 py-4 bg-neutral-950 ${borderClass} text-neutral-400 hover:text-white hover:bg-neutral-900 transition-colors cursor-pointer`}
+    >
+      <span className="text-base leading-none">{icon}</span>
+      <span className="[writing-mode:vertical-rl] rotate-180 text-[0.6875rem] font-bold uppercase tracking-widest">
+        {label}
+      </span>
+    </button>
+  );
+}
+
 export default function Home() {
   const dispatch = useAppDispatch();
   const activeSession = useAppSelector(
@@ -121,27 +151,57 @@ export default function Home() {
     captureVideoMoment,
   } = useRecordingSession(openSettings);
 
-  const handleAskAiAboutFrame = useCallback((frame: VideoFrame) => {
-    setPinnedChatFrame(frame);
-    if (typeof window !== "undefined" && window.innerWidth < 1024) {
-      setActiveTab("chat");
-    }
-  }, []);
-
-  const handleJumpToPlayback = useCallback((timestampMs: number) => {
-    setPendingPlaybackSeekMs(timestampMs);
-    setActiveTab("playback");
-  }, []);
-
   const {
     layoutRef,
     panelWidths,
+    collapsed,
     dragging,
+    toggleCollapse,
+    expandPanel,
     startResize,
     handleResizeMove,
     stopResize,
     handleResizeKeyDown,
   } = useResizablePanels();
+
+  const handleAskAiAboutFrame = useCallback(
+    (frame: VideoFrame) => {
+      setPinnedChatFrame(frame);
+      expandPanel("right");
+      if (typeof window !== "undefined" && window.innerWidth < 1024) {
+        setActiveTab("chat");
+      }
+    },
+    [expandPanel],
+  );
+
+  const handleJumpToPlayback = useCallback(
+    (timestampMs: number) => {
+      setPendingPlaybackSeekMs(timestampMs);
+      expandPanel("main");
+      setActiveTab("playback");
+    },
+    [expandPanel],
+  );
+
+  const openCount =
+    Number(!collapsed.left) +
+    Number(!collapsed.main) +
+    Number(!collapsed.right);
+  const leftIsFlex = !collapsed.left && collapsed.main && collapsed.right;
+  const rightIsFlex = !collapsed.right && collapsed.main;
+  const effectiveMainTab =
+    activeTab === "playback" || activeTab === "export"
+      ? activeTab
+      : "transcription";
+  const mainRailMeta =
+    effectiveMainTab === "playback"
+      ? { icon: "🔊", label: "Playback" }
+      : effectiveMainTab === "export"
+        ? { icon: "📥", label: "Export" }
+        : { icon: "🎙️", label: "Live" };
+  const showLeftHandle = !collapsed.left && (!collapsed.main || !collapsed.right);
+  const showRightHandle = !collapsed.right && !collapsed.main;
 
   // Load existing sessions on mount
   useEffect(() => {
@@ -220,29 +280,54 @@ export default function Home() {
           style={
             { "--panel-w": `${panelWidths.left}px` } as React.CSSProperties
           }
-          className={`${activeTab === "sessions" ? "flex" : "max-lg:hidden"} lg:flex h-full shrink-0 w-full lg:w-[var(--panel-w)]`}
+          className={`${activeTab === "sessions" ? "flex" : "max-lg:hidden"} lg:flex h-full w-full ${
+            collapsed.left
+              ? "shrink-0 lg:w-10"
+              : leftIsFlex
+                ? "lg:flex-1 lg:min-w-0"
+                : "shrink-0 lg:w-[var(--panel-w)]"
+          }`}
         >
-          <SessionPanel
-            onNewSession={handleNewSession}
-            openSettings={openSettings}
-            onSelectSession={() => {
-              setPinnedChatFrame(null);
-              setPendingPlaybackSeekMs(null);
-              setActiveTab("transcription");
-            }}
-          />
+          <div
+            className={`${
+              collapsed.left ? "lg:hidden" : ""
+            } flex w-full h-full min-w-0`}
+          >
+            <SessionPanel
+              onNewSession={handleNewSession}
+              openSettings={openSettings}
+              onSelectSession={() => {
+                setPinnedChatFrame(null);
+                setPendingPlaybackSeekMs(null);
+                setActiveTab("transcription");
+              }}
+              onCollapse={() => toggleCollapse("left")}
+              disableCollapse={openCount <= 1}
+            />
+          </div>
+          {collapsed.left && (
+            <CollapsedRail
+              label="Sessions"
+              icon="🏠"
+              ariaLabel="Expand sessions panel"
+              borderClass="border-r border-white/10"
+              onExpand={() => expandPanel("left")}
+            />
+          )}
         </div>
 
-        <ResizeHandle
-          label="Resize sessions panel"
-          value={panelWidths.left}
-          min={MIN_LEFT_WIDTH}
-          active={dragging === "left"}
-          onPointerDown={(e) => startResize("left", e)}
-          onPointerMove={handleResizeMove}
-          onPointerUp={stopResize}
-          onKeyDown={(e) => handleResizeKeyDown("left", e)}
-        />
+        {showLeftHandle && (
+          <ResizeHandle
+            label="Resize sessions panel"
+            value={panelWidths.left}
+            min={MIN_LEFT_WIDTH}
+            active={dragging === "left"}
+            onPointerDown={(e) => startResize("left", e)}
+            onPointerMove={handleResizeMove}
+            onPointerUp={stopResize}
+            onKeyDown={(e) => handleResizeKeyDown("left", e)}
+          />
+        )}
 
         {/* Main panel */}
         <div
@@ -252,73 +337,139 @@ export default function Home() {
             activeTab === "export"
               ? "flex"
               : "max-lg:hidden"
-          } lg:flex flex-1 flex-col min-w-0 h-full relative`}
+          } lg:flex flex-1 flex-col h-full min-w-0 relative ${
+            collapsed.main ? "lg:flex-none lg:shrink-0 lg:w-10" : ""
+          }`}
         >
-          {/* Workspace Tabs (Desktop Only) */}
-          <div className="hidden lg:flex w-full bg-neutral-950 border-b border-white/10 overflow-x-auto scrollbar-none shrink-0">
-            <div className="flex px-4 py-3 gap-2 min-w-max w-full justify-around">
-              {DESKTOP_TABS.map((tab) => {
-                const effectiveTab =
-                  activeTab === "playback" || activeTab === "export"
-                    ? activeTab
-                    : "transcription";
-                const isActive = effectiveTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    onClick={() => setActiveTab(tab.id)}
-                    className={getTabButtonClass(isActive)}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
+          <div
+            className={`${
+              collapsed.main ? "lg:hidden" : ""
+            } flex flex-1 flex-col min-w-0 min-h-0 h-full`}
+          >
+            {/* Workspace Tabs (Desktop Only) */}
+            <div className="hidden lg:flex w-full bg-neutral-950 border-b border-white/10 overflow-x-auto scrollbar-none shrink-0 items-center px-4 py-3 gap-2">
+              <div className="flex gap-2 min-w-0 flex-1 justify-around">
+                {DESKTOP_TABS.map((tab) => {
+                  const isActive = effectiveMainTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      onClick={() => setActiveTab(tab.id)}
+                      className={getTabButtonClass(isActive)}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <Button
+                type="button"
+                onClick={() => toggleCollapse("main")}
+                disabled={openCount <= 1}
+                variant="icon"
+                size="none"
+                className="shrink-0 !p-2"
+                aria-label="Collapse main panel"
+                title={
+                  openCount <= 1
+                    ? "At least one panel must stay open"
+                    : "Collapse main panel"
+                }
+              >
+                <svg
+                  className="w-4 h-4"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="m4 17 5-5-5-5" />
+                  <path d="m20 17-5-5 5-5" />
+                </svg>
+              </Button>
             </div>
-          </div>
 
-          {activeTab === "playback" ? (
-            <PlaybackPanel
-              initialSeekMs={pendingPlaybackSeekMs}
-              onInitialSeekHandled={() => setPendingPlaybackSeekMs(null)}
-              onAskAiAboutFrame={handleAskAiAboutFrame}
-            />
-          ) : activeTab === "export" ? (
-            <ExportPanel />
-          ) : (
-            <TranscriptPanel
-              onRenameSession={handleRenameSession}
-              startRecording={startRecording}
-              stopRecording={stopRecording}
-              toggleVideoCapture={toggleVideoCapture}
-              captureVideoMoment={captureVideoMoment}
-              onAskAiAboutFrame={handleAskAiAboutFrame}
-              onJumpToPlayback={handleJumpToPlayback}
+            {activeTab === "playback" ? (
+              <PlaybackPanel
+                initialSeekMs={pendingPlaybackSeekMs}
+                onInitialSeekHandled={() => setPendingPlaybackSeekMs(null)}
+                onAskAiAboutFrame={handleAskAiAboutFrame}
+              />
+            ) : activeTab === "export" ? (
+              <ExportPanel />
+            ) : (
+              <TranscriptPanel
+                onRenameSession={handleRenameSession}
+                startRecording={startRecording}
+                stopRecording={stopRecording}
+                toggleVideoCapture={toggleVideoCapture}
+                captureVideoMoment={captureVideoMoment}
+                onAskAiAboutFrame={handleAskAiAboutFrame}
+                onJumpToPlayback={handleJumpToPlayback}
+              />
+            )}
+          </div>
+          {collapsed.main && (
+            <CollapsedRail
+              label={mainRailMeta.label}
+              icon={mainRailMeta.icon}
+              ariaLabel="Expand main panel"
+              borderClass="border-x border-white/10"
+              onExpand={() => expandPanel("main")}
             />
           )}
         </div>
 
-        <ResizeHandle
-          label="Resize chat panel"
-          value={panelWidths.right}
-          min={MIN_RIGHT_WIDTH}
-          active={dragging === "right"}
-          onPointerDown={(e) => startResize("right", e)}
-          onPointerMove={handleResizeMove}
-          onPointerUp={stopResize}
-          onKeyDown={(e) => handleResizeKeyDown("right", e)}
-        />
+        {showRightHandle && (
+          <ResizeHandle
+            label="Resize chat panel"
+            value={panelWidths.right}
+            min={MIN_RIGHT_WIDTH}
+            active={dragging === "right"}
+            onPointerDown={(e) => startResize("right", e)}
+            onPointerMove={handleResizeMove}
+            onPointerUp={stopResize}
+            onKeyDown={(e) => handleResizeKeyDown("right", e)}
+          />
+        )}
 
         {/* Chat Assistant */}
         <div
           style={
             { "--panel-w": `${panelWidths.right}px` } as React.CSSProperties
           }
-          className={`${activeTab === "chat" ? "flex" : "max-lg:hidden"} lg:flex h-full shrink-0 w-full lg:w-[var(--panel-w)]`}
+          className={`${activeTab === "chat" ? "flex" : "max-lg:hidden"} lg:flex h-full w-full ${
+            collapsed.right
+              ? "shrink-0 lg:w-10"
+              : rightIsFlex
+                ? "lg:flex-1 lg:min-w-0"
+                : "shrink-0 lg:w-[var(--panel-w)]"
+          }`}
         >
-          <ChatPanel
-            pinnedFrame={pinnedChatFrame}
-            onClearPinnedFrame={() => setPinnedChatFrame(null)}
-          />
+          <div
+            className={`${
+              collapsed.right ? "lg:hidden" : ""
+            } flex w-full h-full min-w-0`}
+          >
+            <ChatPanel
+              pinnedFrame={pinnedChatFrame}
+              onClearPinnedFrame={() => setPinnedChatFrame(null)}
+              onCollapse={() => toggleCollapse("right")}
+              disableCollapse={openCount <= 1}
+            />
+          </div>
+          {collapsed.right && (
+            <CollapsedRail
+              label="Chat"
+              icon="🤖"
+              ariaLabel="Expand chat panel"
+              borderClass="border-l border-white/10"
+              onExpand={() => expandPanel("right")}
+            />
+          )}
         </div>
 
         {/* Settings Dialog */}
