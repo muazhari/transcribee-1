@@ -923,10 +923,25 @@ test.describe("Video Capture Suite", () => {
       )
       .toBe(3);
 
-    const thirdReqParts = await page.evaluate(() => {
+    const thirdReqContents = await page.evaluate(() => {
       const req = (window as any).__geminiRequests?.[2];
-      return req?.contents?.flatMap((c: any) => c.parts ?? []) ?? [];
+      return req?.contents ?? [];
     });
+    const thirdReqParts = thirdReqContents.flatMap((c: any) => c.parts ?? []);
+    const lastTurnParts =
+      thirdReqContents[thirdReqContents.length - 1]?.parts ?? [];
+    const earlierTurnParts = thirdReqContents
+      .slice(0, -1)
+      .flatMap((c: any) => c.parts ?? []);
+    expect(
+      lastTurnParts.some((p: any) => p.inlineData?.mimeType === "image/jpeg"),
+    ).toBe(true);
+    // Earlier pasted image from turn 2 is carried forward in chat history
+    expect(
+      earlierTurnParts.some(
+        (p: any) => p.inlineData?.mimeType === "image/png" && p.inlineData?.data,
+      ),
+    ).toBe(true);
     expect(
       thirdReqParts.some((p: any) => p.inlineData?.mimeType === "image/jpeg"),
     ).toBe(true);

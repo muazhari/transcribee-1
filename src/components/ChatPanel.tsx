@@ -31,7 +31,11 @@ import TokenMeter from "./atoms/TokenMeter";
 import WarningBanner from "./atoms/WarningBanner";
 import { estimateSrtLength, generateSrtContent } from "@/lib/utils/exportUtils";
 
-type ChatTurn = { role: "user" | "assistant"; content: string };
+type ChatTurn = {
+  role: "user" | "assistant";
+  content: string;
+  images?: string[];
+};
 
 interface PastedImage {
   id: string;
@@ -50,9 +54,14 @@ export function fitToTokenLimit(
   extraTokens: number = 0,
 ) {
   const tokensFor = (t: number, c: number) => {
+    const remainingChat = chatHistory.slice(c);
     const chatLen =
-      chatHistory.slice(c).reduce((acc, msg) => acc + msg.content.length, 0) +
-      Math.max(0, chatHistory.length - c - 1);
+      remainingChat.reduce((acc, msg) => acc + msg.content.length, 0) +
+      Math.max(0, remainingChat.length - 1);
+    const chatImageCount = remainingChat.reduce(
+      (acc, msg) => acc + (msg.images?.length ?? 0),
+      0,
+    );
     const totalChars =
       SYSTEM_PROMPT_PREFIX.length +
       estimateSrtLength(transcripts.slice(t)) +
@@ -60,7 +69,11 @@ export function fitToTokenLimit(
       chatLen +
       1 +
       question.length;
-    return Math.ceil(totalChars / 4) + extraTokens;
+    return (
+      Math.ceil(totalChars / 4) +
+      chatImageCount * TOKENS_PER_VIDEO_FRAME +
+      extraTokens
+    );
   };
   // Smallest index in [0, n] that satisfies fits() (fits is monotonic: dropping more never grows the prompt)
   const firstFit = (n: number, fits: (i: number) => boolean) => {
@@ -182,8 +195,14 @@ export default function ChatPanel({
     return base;
   }, [videoFrames, maxContextFrames, pinnedFrame]);
 
+  const chatHistoryImageCount = useMemo(
+    () => chatHistory.reduce((acc, msg) => acc + (msg.images?.length ?? 0), 0),
+    [chatHistory],
+  );
+
   const imageTokens =
-    (contextFrames.length + pastedImages.length) * TOKENS_PER_VIDEO_FRAME;
+    (contextFrames.length + pastedImages.length + chatHistoryImageCount) *
+    TOKENS_PER_VIDEO_FRAME;
 
   const tokenLimit =
     GEMINI_MODELS[config.aiModel] ?? GEMINI_MODELS[DEFAULT_GEMINI_MODEL];

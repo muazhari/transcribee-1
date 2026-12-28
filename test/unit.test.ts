@@ -274,6 +274,35 @@ describe("fitToTokenLimit", () => {
       { role: "assistant", content: "A2" },
     ]);
   });
+
+  test("counts images on earlier chat turns and drops oldest turn when image tokens exceed limit", () => {
+    const history: {
+      role: "user" | "assistant";
+      content: string;
+      images?: string[];
+    }[] = [
+      {
+        role: "user",
+        content: "look at this",
+        images: ["data:image/png;base64,AA=="],
+      },
+      { role: "assistant", content: "nice image" },
+      { role: "user", content: "follow up" },
+      { role: "assistant", content: "sure" },
+    ];
+    // Text alone fits easily under 200 tokens, but 1 image (+258 tokens) exceeds it -> drops first pair
+    const trimmed = fitToTokenLimit([], history, "next?", 200);
+    assert.deepEqual(trimmed.chatHistory, [
+      { role: "user", content: "follow up" },
+      { role: "assistant", content: "sure" },
+    ]);
+    // With enough budget, the image-bearing turn is preserved intact
+    const kept = fitToTokenLimit([], history, "next?", 500);
+    assert.equal(kept.chatHistory.length, 4);
+    assert.deepEqual(kept.chatHistory[0].images, [
+      "data:image/png;base64,AA==",
+    ]);
+  });
 });
 
 describe("SonioxStreamClient", () => {

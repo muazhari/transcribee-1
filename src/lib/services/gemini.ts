@@ -41,11 +41,45 @@ export interface GeminiQueryConfig {
   model: string;
   thinkingLevel?: string;
   context: string;
-  chatHistory: { role: "user" | "assistant"; content: string }[];
+  chatHistory: {
+    role: "user" | "assistant";
+    content: string;
+    images?: string[];
+  }[];
   question: string;
   videoFrames?: GeminiVideoFrameInput[];
   attachedImages?: string[];
   signal?: AbortSignal;
+}
+
+type MessageContentBlock =
+  | { type: "text"; text: string }
+  | { type: "media"; mimeType: string; data: string };
+
+function parseDataUrl(
+  dataUrl: string,
+  fallbackMime: string,
+): { mimeType: string; data: string } | null {
+  const commaIdx = dataUrl.indexOf(",");
+  if (commaIdx === -1) return null;
+  const meta = dataUrl.slice(0, commaIdx);
+  const data = dataUrl.slice(commaIdx + 1);
+  const mimeType = meta.replace(/^data:/, "").split(";")[0] || fallbackMime;
+  return { mimeType, data };
+}
+
+function appendAttachedImages(
+  blocks: MessageContentBlock[],
+  images: string[],
+) {
+  for (const dataUrl of images) {
+    const parsed = parseDataUrl(dataUrl, "image/png");
+    if (!parsed) continue;
+    blocks.push(
+      { type: "text", text: "[Attached image]" },
+      { type: "media", mimeType: parsed.mimeType, data: parsed.data },
+    );
+  }
 }
 
 export async function askGeminiStream(
@@ -79,10 +113,7 @@ export async function askGeminiStream(
     config.attachedImages && config.attachedImages.length > 0,
   );
   if (hasVideoFrames || hasAttachedImages) {
-    const contentBlocks: Array<
-      | { type: "text"; text: string }
-      | { type: "media"; mimeType: string; data: string }
-    > = [];
+    const contentBlocks: MessageContentBlock[] = [];
 
     if (hasVideoFrames) {
       contentBlocks.push({
@@ -90,12 +121,8 @@ export async function askGeminiStream(
         text: "Timestamped video frames from this session (aligned with the transcript timestamps):",
       });
       for (const frame of config.videoFrames!) {
-        const commaIdx = frame.dataUrl.indexOf(",");
-        if (commaIdx === -1) continue;
-        const meta = frame.dataUrl.slice(0, commaIdx);
-        const base64 = frame.dataUrl.slice(commaIdx + 1);
-        const mimeType =
-          meta.replace(/^data:/, "").split(";")[0] || "image/jpeg";
+        const parsed = parseDataUrl(frame.dataUrl, "image/jpeg");
+        if (!parsed) continue;
         contentBlocks.push(
           {
             type: "text",
@@ -103,33 +130,15 @@ export async function askGeminiStream(
           },
           {
             type: "media",
-            mimeType,
-            data: base64,
+            mimeType: parsed.mimeType,
+            data: parsed.data,
           },
         );
       }
     }
 
     if (hasAttachedImages) {
-      for (const dataUrl of config.attachedImages!) {
-        const commaIdx = dataUrl.indexOf(",");
-        if (commaIdx === -1) continue;
-        const meta = dataUrl.slice(0, commaIdx);
-        const base64 = dataUrl.slice(commaIdx + 1);
-        const mimeType =
-          meta.replace(/^data:/, "").split(";")[0] || "image/png";
-        contentBlocks.push(
-          {
-            type: "text",
-            text: "[Attached image]",
-          },
-          {
-            type: "media",
-            mimeType,
-            data: base64,
-          },
-        );
-      }
+      appendAttachedImages(contentBlocks, config.attachedImages!);
     }
 
     contentBlocks.push({
@@ -141,14 +150,23 @@ export async function askGeminiStream(
     userMessage = new HumanMessage(config.question);
   }
 
-  // Compile prompt message sequence
+  // Compile prompt message sequence (preserve attached images on earlier user turns)
   const messages = [
     new SystemMessage(`${SYSTEM_PROMPT_PREFIX}${config.context}`),
-    ...config.chatHistory.map((msg) =>
-      msg.role === "assistant"
-        ? new AIMessage(msg.content)
-        : new HumanMessage(msg.content),
-    ),
+    ...config.chatHistory.map((msg) => {
+      if (msg.role === "assistant") {
+        return new AIMessage(msg.content);
+      }
+      if (msg.images && msg.images.length > 0) {
+        const contentBlocks: MessageContentBlock[] = [];
+        appendAttachedImages(contentBlocks, msg.images);
+        if (contentBlocks.length > 0) {
+          contentBlocks.push({ type: "text", text: msg.content });
+          return new HumanMessage({ content: contentBlocks });
+        }
+      }
+      return new HumanMessage(msg.content);
+    }),
     userMessage,
   ];
 
