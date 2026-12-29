@@ -154,7 +154,7 @@ const settingsFormSchema = z.object({
   audioRouting: z.enum(["mix", "mic-only", "speaker-only"]),
   enableKeepAwake: z.boolean(),
   videoCaptureSource: z.enum(["screen", "camera"]),
-  videoMomentsMethod: z.enum(["auto", "decision-api", "local-only"]),
+  videoMomentsMethod: z.enum(["auto", "online", "offline"]),
 });
 
 type SettingsFormValues = z.infer<typeof settingsFormSchema>;
@@ -517,9 +517,9 @@ export default function SettingsDrawer({
             label="Video Moments Method"
             error={errors.videoMomentsMethod?.message}
             options={[
-              { value: "auto", label: "Auto" },
-              { value: "decision-api", label: "Gemini Decision (Online)" },
-              { value: "local-only", label: "Rule-based (Offline)" },
+              { value: "auto", label: "Auto (online with offline fallback)" },
+              { value: "online", label: "Online" },
+              { value: "offline", label: "Offline" },
             ]}
             {...register("videoMomentsMethod")}
           />

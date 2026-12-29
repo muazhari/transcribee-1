@@ -12,7 +12,10 @@ import {
 } from "../lib/services/videoCapture";
 import { formatMsToTime } from "../lib/utils/transcriptUtils";
 
-import PlaybackControls from "./molecules/PlaybackControls";
+import PlaybackControls, {
+  formatSecondsToTime,
+  PLAYBACK_SPEED_RATES,
+} from "./molecules/PlaybackControls";
 import TranscriptBlock from "./molecules/TranscriptBlock";
 import VideoFrameStrip from "./molecules/VideoFrameStrip";
 import FrameLightboxModal from "./molecules/FrameLightboxModal";
@@ -31,7 +34,6 @@ interface WebkitDocument extends Document {
   webkitFullscreenElement?: Element | null;
 }
 
-const SPEED_RATES = [0.5, 1.0, 1.25, 1.5, 2.0] as const;
 const FS_HIDE_DELAY_MS = 2500;
 
 export default function PlaybackPanel({
@@ -119,6 +121,21 @@ export default function PlaybackPanel({
         : undefined,
     [videoFrames, timeMs, effectiveVideoRanges],
   );
+
+  const nearestFrameByTranscriptId = useMemo(() => {
+    const map = new Map<string, VideoFrame | undefined>();
+    if (videoFrames.length === 0) return map;
+    for (const t of transcripts) {
+      map.set(
+        t.id,
+        findNearestFrame(videoFrames, t.startTimestamp, {
+          endTimestampMs: t.endTimestamp,
+          videoRanges: effectiveVideoRanges,
+        }),
+      );
+    }
+    return map;
+  }, [transcripts, videoFrames, effectiveVideoRanges]);
 
   const activeSegmentIndex = useMemo(() => {
     if (videoSegments.length === 0) return -1;
@@ -775,8 +792,6 @@ export default function PlaybackPanel({
 
   const canPip =
     typeof document !== "undefined" && Boolean(document.pictureInPictureEnabled);
-  const formatTime = (secs: number) =>
-    formatMsToTime(isNaN(secs) ? 0 : Math.round(secs * 1000));
 
   return (
     <div
@@ -792,7 +807,11 @@ export default function PlaybackPanel({
           onPause={() => setIsPlaying(false)}
           onEnded={() => setIsPlaying(false)}
           onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-          onDurationChange={(e) => setDuration(e.currentTarget.duration)}
+          onDurationChange={(e) => {
+            if (Number.isFinite(e.currentTarget.duration)) {
+              setDuration(e.currentTarget.duration);
+            }
+          }}
           onLoadedMetadata={(e) => handleMediaReady(e.currentTarget.duration)}
           style={{ display: "none" }}
         />
@@ -985,9 +1004,12 @@ export default function PlaybackPanel({
                       const allSegs = videoSegmentsRef.current;
                       const maxEndSec =
                         (allSegs[allSegs.length - 1]?.endTimestamp ?? 0) / 1000;
+                      const videoDur = Number.isFinite(e.currentTarget.duration)
+                        ? e.currentTarget.duration
+                        : 0;
                       handleMediaReady(
                         Math.max(
-                          seg.startTimestamp / 1000 + e.currentTarget.duration,
+                          seg.startTimestamp / 1000 + videoDur,
                           maxEndSec,
                         ),
                       );
@@ -1067,7 +1089,7 @@ export default function PlaybackPanel({
                     {/* Timeline */}
                     <div className="flex items-center gap-3">
                       <span className="text-xs font-mono text-neutral-200 w-11 text-right">
-                        {formatTime(currentTime)}
+                        {formatSecondsToTime(currentTime)}
                       </span>
                       <input
                         type="range"
@@ -1080,7 +1102,7 @@ export default function PlaybackPanel({
                         className="flex-1 h-1.5 bg-white/25 rounded-lg appearance-none cursor-pointer accent-violet-500 focus:outline-none"
                       />
                       <span className="text-xs font-mono text-neutral-200 w-11 text-left">
-                        {formatTime(duration)}
+                        {formatSecondsToTime(duration)}
                       </span>
                     </div>
 
@@ -1150,7 +1172,7 @@ export default function PlaybackPanel({
 
                       <div className="flex items-center gap-2">
                         <div className="flex bg-black/50 border border-white/15 p-0.5 rounded-lg">
-                          {SPEED_RATES.map((rate) => (
+                          {PLAYBACK_SPEED_RATES.map((rate) => (
                             <button
                               key={rate}
                               type="button"
@@ -1243,14 +1265,7 @@ export default function PlaybackPanel({
               transcript={transcript}
               isActive={activeTranscriptId === transcript.id}
               onSeekToTimestamp={handleTranscriptClick}
-              nearestFrame={
-                videoFrames.length > 0
-                  ? findNearestFrame(videoFrames, transcript.startTimestamp, {
-                      endTimestampMs: transcript.endTimestamp,
-                      videoRanges: effectiveVideoRanges,
-                    })
-                  : undefined
-              }
+              nearestFrame={nearestFrameByTranscriptId.get(transcript.id)}
               onInspectFrame={setLightboxFrame}
             />
           ))

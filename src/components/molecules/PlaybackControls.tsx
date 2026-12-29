@@ -2,6 +2,11 @@ import React from "react";
 import Button from "../atoms/Button";
 import { formatMsToTime } from "@/lib/utils/transcriptUtils";
 
+export const PLAYBACK_SPEED_RATES = [0.5, 1.0, 1.25, 1.5, 2.0] as const;
+
+export const formatSecondsToTime = (secs: number) =>
+  formatMsToTime(Number.isFinite(secs) ? Math.round(secs * 1000) : 0);
+
 interface PlaybackControlsProps {
   isPlaying: boolean;
   currentTime: number;
@@ -37,9 +42,6 @@ export default function PlaybackControls({
   onVolumeChange,
   onToggleMute,
 }: PlaybackControlsProps) {
-  const formatTime = (secs: number) =>
-    formatMsToTime(isNaN(secs) ? 0 : Math.round(secs * 1000));
-
   if (loadingAudio) {
     return (
       <div className="flex flex-col items-center justify-center py-4 gap-2">
@@ -65,7 +67,7 @@ export default function PlaybackControls({
       {/* Timeline Slider */}
       <div className="flex items-center gap-3">
         <span className="text-[0.625rem] font-mono text-neutral-400 w-10 text-right">
-          {formatTime(currentTime)}
+          {formatSecondsToTime(currentTime)}
         </span>
         <input
           type="range"
@@ -78,7 +80,7 @@ export default function PlaybackControls({
           className="flex-1 min-w-0 h-1.5 bg-neutral-800 rounded-lg appearance-none cursor-pointer accent-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
         />
         <span className="text-[0.625rem] font-mono text-neutral-400 w-10 text-left">
-          {formatTime(duration)}
+          {formatSecondsToTime(duration)}
         </span>
       </div>
 
@@ -127,7 +129,7 @@ export default function PlaybackControls({
         <div className="flex items-center justify-center gap-x-3 gap-y-2 min-w-0 max-w-full flex-wrap">
           {/* Speed Toggles */}
           <div className="flex flex-row flex-nowrap items-center justify-center gap-0.5 bg-neutral-900 border border-white/5 p-0.5 rounded-lg shrink-0">
-            {([0.5, 1.0, 1.25, 1.5, 2.0] as const).map((rate) => (
+            {PLAYBACK_SPEED_RATES.map((rate) => (
               <button
                 key={rate}
                 onClick={() => onPlaybackRateChange(rate)}

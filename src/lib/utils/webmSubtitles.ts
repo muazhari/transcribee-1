@@ -485,6 +485,13 @@ function rebuildClusterWithSubtitles(
   );
 }
 
+function formatSubtitleCueText(t: Transcript): string | null {
+  const body = t.text.trim();
+  if (!body) return null;
+  const translation = t.translation?.trim();
+  return `Speaker ${t.speakerId}: ${body}${translation ? `\n(${translation})` : ""}`;
+}
+
 export function buildSegmentSubtitleCues(
   transcripts: Transcript[],
   segmentStartMs: number,
@@ -493,8 +500,8 @@ export function buildSegmentSubtitleCues(
   const hasBoundedEnd = segmentEndMs > segmentStartMs;
   const cues: SubtitleCue[] = [];
   for (const t of transcripts) {
-    const body = t.text.trim();
-    if (!body) continue;
+    const text = formatSubtitleCueText(t);
+    if (!text) continue;
     if (t.endTimestamp <= segmentStartMs) continue;
     if (hasBoundedEnd && t.startTimestamp >= segmentEndMs + 2000) continue;
 
@@ -503,8 +510,6 @@ export function buildSegmentSubtitleCues(
       startMs + 1,
       Math.round(t.endTimestamp - segmentStartMs),
     );
-    const translation = t.translation?.trim();
-    const text = `Speaker ${t.speakerId}: ${body}${translation ? `\n(${translation})` : ""}`;
     cues.push({ startMs, endMs, text });
   }
   return cues.sort((a, b) => a.startMs - b.startMs);
@@ -1313,8 +1318,8 @@ export function buildStitchedSubtitleCues(
   const combined: SubtitleCue[] = [];
   const entries = timelineMap ?? [];
   for (const t of transcripts) {
-    const body = t.text.trim();
-    if (!body) continue;
+    const text = formatSubtitleCueText(t);
+    if (!text) continue;
 
     // Shift only if the overlapping segment was nudged forward due to clock overlap
     const matched = entries.find(
@@ -1329,8 +1334,6 @@ export function buildStitchedSubtitleCues(
       startMs + 1,
       Math.round(t.endTimestamp + offsetMs),
     );
-    const translation = t.translation?.trim();
-    const text = `Speaker ${t.speakerId}: ${body}${translation ? `\n(${translation})` : ""}`;
     combined.push({ startMs, endMs, text });
   }
   return combined.sort((a, b) => a.startMs - b.startMs);

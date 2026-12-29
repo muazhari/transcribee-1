@@ -41,12 +41,10 @@ export function getMaxContextFrames(
 
 export type VideoCaptureSource = "screen" | "camera";
 
-export type VideoMomentsMethod = "auto" | "decision-api" | "local-only";
-
-export type VideoMomentMethod = "decision-api" | "local-only" | "local-fallback";
+export type VideoMomentsMethod = "auto" | "online" | "offline";
 
 export interface VideoMomentStatus {
-  method: VideoMomentMethod;
+  method: "online" | "offline" | "offline-fallback";
   model?: string;
   fallbackReason?: string | null;
 }
@@ -293,7 +291,7 @@ export function computeEdgeDensity(
   return computeFrameQuality(rgba, width, height).edgeDensity;
 }
 
-// Pure local-only video moment evaluator shared by local-only mode, Decision API fallback, unit tests, and benchmarks.
+// Pure offline video moment evaluator shared by offline mode, online fallback, unit tests, and benchmarks.
 export function evaluateLocalVideoMoment(
   input: LocalVideoMomentInput,
 ): LocalVideoMomentEvaluation {
@@ -437,6 +435,13 @@ export interface FindNearestFrameOptions {
   videoRanges?: VideoTimeRange[];
 }
 
+function isSortedByTimestamp(frames: VideoFrame[]): boolean {
+  for (let i = 1; i < frames.length; i++) {
+    if (frames[i].timestamp < frames[i - 1].timestamp) return false;
+  }
+  return true;
+}
+
 // Latest frame at or before timestampMs + maxLookaheadMs (or earliest frame if within lookahead).
 // When videoRanges is provided, returns undefined if [timestampMs, endTimestampMs] does not overlap any range.
 export function findNearestFrame(
@@ -449,6 +454,9 @@ export function findNearestFrame(
   const opts: FindNearestFrameOptions = options ?? {};
   const maxLookaheadMs = opts.maxLookaheadMs ?? 1500;
   const endMs = opts.endTimestampMs ?? timestampMs;
+  const sorted = isSortedByTimestamp(frames)
+    ? frames
+    : [...frames].sort((a, b) => a.timestamp - b.timestamp);
 
   if (opts.videoRanges !== undefined) {
     if (opts.videoRanges.length === 0) return undefined;
@@ -457,30 +465,19 @@ export function findNearestFrame(
     );
     if (!range) return undefined;
 
-    const inRange = frames
-      .filter(
-        (f) =>
-          f.timestamp >= range.startTimestamp - maxLookaheadMs &&
-          f.timestamp <= range.endTimestamp + maxLookaheadMs,
-      )
-      .sort((a, b) => a.timestamp - b.timestamp);
-    if (inRange.length === 0) return undefined;
-
+    const minTs = range.startTimestamp - maxLookaheadMs;
+    const maxTs = range.endTimestamp + maxLookaheadMs;
     let candidate: VideoFrame | undefined;
-    for (const frame of inRange) {
-      if (frame.timestamp <= endMs + maxLookaheadMs) {
-        candidate = frame;
-      } else {
+    for (const frame of sorted) {
+      if (frame.timestamp < minTs) continue;
+      if (frame.timestamp > maxTs || frame.timestamp > endMs + maxLookaheadMs) {
         break;
       }
-    }
-    if (!candidate && inRange[0].timestamp - endMs <= maxLookaheadMs) {
-      return inRange[0];
+      candidate = frame;
     }
     return candidate;
   }
 
-  const sorted = [...frames].sort((a, b) => a.timestamp - b.timestamp);
   let candidate: VideoFrame | undefined;
   for (const frame of sorted) {
     if (frame.timestamp <= timestampMs + maxLookaheadMs) {
@@ -772,24 +769,24 @@ export class VideoCaptureManager {
   }
 
   private getConfiguredMomentStatus(): VideoMomentStatus {
-    if (this.momentMethod === "local-only") {
-      return { method: "local-only", fallbackReason: null };
+    if (this.momentMethod === "offline") {
+      return { method: "offline", fallbackReason: null };
     }
     if (this.googleApiKey && this.decisionModel) {
       return {
-        method: "decision-api",
+        method: "online",
         model: this.decisionModel,
         fallbackReason: null,
       };
     }
-    if (this.momentMethod === "decision-api") {
+    if (this.momentMethod === "online") {
       return {
-        method: "decision-api",
+        method: "online",
         model: this.decisionModel,
         fallbackReason: "Google AI API key is missing",
       };
     }
-    return { method: "local-only", fallbackReason: null };
+    return { method: "offline", fallbackReason: null };
   }
 
   updateDecisionConfig(config: {
@@ -805,7 +802,7 @@ export class VideoCaptureManager {
     }
     if (config.momentMethod !== undefined) {
       this.momentMethod = config.momentMethod;
-      if (this.momentMethod === "local-only") {
+      if (this.momentMethod === "offline") {
         this.decisionAbortController?.abort();
         this.decisionAbortController = null;
       }
@@ -1122,19 +1119,19 @@ export class VideoCaptureManager {
     const hasDecisionCredentials = Boolean(
       this.googleApiKey && this.decisionModel,
     );
-    const useDecisionApi =
-      this.momentMethod !== "local-only" && hasDecisionCredentials;
+    const useOnline =
+      this.momentMethod !== "offline" && hasDecisionCredentials;
     const recentTranscript = this.getRecentTranscript?.().trim() || "";
     const hasCue = hasVisualTranscriptCue(recentTranscript);
 
-    if (this.momentMethod === "decision-api" && !hasDecisionCredentials) {
+    if (this.momentMethod === "online" && !hasDecisionCredentials) {
       this.emitMomentStatus(this.getConfiguredMomentStatus());
       return;
     }
 
-    if (!useDecisionApi) {
+    if (!useOnline) {
       this.emitMomentStatus({
-        method: "local-only",
+        method: "offline",
         fallbackReason: null,
       });
       const localEval = evaluateLocalVideoMoment({
@@ -1201,7 +1198,7 @@ export class VideoCaptureManager {
 
       if (!this.isCapturing || controller.signal.aborted) return;
       this.emitMomentStatus({
-        method: "decision-api",
+        method: "online",
         model: this.decisionModel,
         fallbackReason: null,
       });
@@ -1219,10 +1216,10 @@ export class VideoCaptureManager {
     } catch (err: unknown) {
       if (!this.isCapturing || controller.signal.aborted) return;
       const reason = this.formatFallbackReason(err);
-      if (this.momentMethod === "decision-api") {
-        console.warn("Gemini Decision API failed (online-only mode):", err);
+      if (this.momentMethod === "online") {
+        console.warn("Gemini Decision API failed (online mode):", err);
         this.emitMomentStatus({
-          method: "decision-api",
+          method: "online",
           model: this.decisionModel,
           fallbackReason: reason,
         });
@@ -1231,11 +1228,11 @@ export class VideoCaptureManager {
         return;
       }
       console.warn(
-        "Gemini Decision API failed, falling back to local rule check:",
+        "Gemini Decision API failed, falling back to offline detection:",
         err,
       );
       this.emitMomentStatus({
-        method: "local-fallback",
+        method: "offline-fallback",
         model: this.decisionModel,
         fallbackReason: reason,
       });

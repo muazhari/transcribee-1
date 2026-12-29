@@ -31,7 +31,7 @@ export interface MockConfigOverrides {
   enableKeepAwake?: boolean;
   enableVideoCapture?: boolean;
   videoCaptureSource?: "screen" | "camera";
-  videoMomentsMethod?: "auto" | "decision-api" | "local-only";
+  videoMomentsMethod?: "auto" | "online" | "offline";
 }
 
 export interface SetupMockOptions {

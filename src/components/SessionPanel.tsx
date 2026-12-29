@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useState } from "react";
 import { useAppDispatch, useAppSelector } from "../lib/store/storeHooks";
+import { store } from "../lib/store/store";
 import { Session, db } from "../lib/services/db";
 import {
   setActiveSession,
@@ -49,14 +50,12 @@ export default function SessionPanel({
   const isRecording = useAppSelector((state) => state.mediaControl.isRecording);
 
   const [search, setSearch] = useState("");
-  const selectedSessionIdRef = useRef<string | null>(null);
 
   const handleSelectSession = async (session: Session) => {
     if (isRecording) {
       alert("Please stop recording before switching sessions.");
       return;
     }
-    selectedSessionIdRef.current = session.id;
     dispatch(setActiveSession(session));
     dispatch(setSessionId(session.id));
     dispatch(clearChatHistory());
@@ -71,7 +70,7 @@ export default function SessionPanel({
         db.getSessionVideoChunks(session.id),
       ]);
       const videoRanges = getVideoTimeRanges(videoChunks);
-      if (selectedSessionIdRef.current !== session.id) return;
+      if (store.getState().persistence.activeSession?.id !== session.id) return;
       dispatch(setTranscripts(transcripts));
 
       const chatMessages = chats.flatMap((chat) => [
@@ -115,7 +114,6 @@ export default function SessionPanel({
       await db.deleteSession(sessionId);
       dispatch(removeSessionFromList(sessionId));
       if (activeSession?.id === sessionId) {
-        selectedSessionIdRef.current = null;
         dispatch(clearChatHistory());
         dispatch(setSessionId(null));
       }

@@ -286,6 +286,7 @@ export default function ChatPanel({
   };
 
   const handleAsk = async (queryText: string) => {
+    if (isLoading || abortControllerRef.current) return;
     const trimmed = queryText.trim();
     if (!trimmed && pastedImages.length === 0) return;
     if (!activeSession) {

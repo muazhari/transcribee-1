@@ -311,7 +311,7 @@ test.describe("Settings & Audio Routing Suite", () => {
     const methodSelect = page.locator('select[name="videoMomentsMethod"]');
     await expect(methodSelect).toHaveValue("auto");
 
-    await methodSelect.selectOption("local-only");
+    await methodSelect.selectOption("offline");
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await expect
       .poll(async () =>
@@ -321,11 +321,11 @@ test.describe("Settings & Audio Routing Suite", () => {
               .videoMomentsMethod,
         ),
       )
-      .toBe("local-only");
+      .toBe("offline");
 
     await page.locator('button[title="Open Settings"]').click();
-    await expect(methodSelect).toHaveValue("local-only");
-    await methodSelect.selectOption("decision-api");
+    await expect(methodSelect).toHaveValue("offline");
+    await methodSelect.selectOption("online");
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await expect
       .poll(async () =>
@@ -335,6 +335,6 @@ test.describe("Settings & Audio Routing Suite", () => {
               .videoMomentsMethod,
         ),
       )
-      .toBe("decision-api");
+      .toBe("online");
   });
 });

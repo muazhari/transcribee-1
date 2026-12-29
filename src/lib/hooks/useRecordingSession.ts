@@ -58,29 +58,32 @@ export function useRecordingSession(openSettings: () => void) {
   const isStartingRef = useRef(false);
   const isTogglingVideoRef = useRef(false);
 
-  const flushSave = useCallback(() => {
+  const flushSave = useCallback((): Promise<void> => {
     const pending = pendingSave.current;
-    if (!pending) return;
+    if (!pending) return Promise.resolve();
     pendingSave.current = null;
-    db.saveTranscripts(pending).catch((err) => {
+    return db.saveTranscripts(pending).catch((err) => {
       console.error("Failed to sync transcripts to DB:", err);
     });
   }, []);
 
-  const finalizeAndFlush = useCallback(() => {
+  const finalizeAndFlush = useCallback(async (): Promise<void> => {
     dispatch(commitLiveTranscripts());
     const latest = store.getState().transcription.transcripts;
     if (latest.length > 0) {
       pendingSave.current = latest;
-      flushSave();
+      await flushSave();
     }
   }, [dispatch, flushSave]);
 
   useEffect(() => {
     return () => {
-      flushSave();
-      void videoCaptureManager.stop();
-      keepAliveManager.stop();
+      void flushSave();
+      void videoCaptureManager.stop().finally(() => {
+        void audioCaptureManager.stop();
+      });
+      sonioxStreamClient.disconnect();
+      void keepAliveManager.stop();
     };
   }, [flushSave]);
 
@@ -99,7 +102,7 @@ export function useRecordingSession(openSettings: () => void) {
       await audioCaptureManager.stop();
       sonioxStreamClient.disconnect();
       await keepAliveManager.stop();
-      finalizeAndFlush();
+      await finalizeAndFlush();
       dispatch(stopRecordingState(errorMessage));
     },
     [dispatch, finalizeAndFlush, stopVideoCapture],
@@ -218,10 +221,10 @@ export function useRecordingSession(openSettings: () => void) {
                   console.error("Audio recording setup failed:", err);
                   const errMsg =
                     err instanceof Error ? err.message : String(err);
-                  alert(`Could not start recording: ${errMsg}`);
                   sonioxStreamClient.disconnect();
-                  keepAliveManager.stop();
+                  void keepAliveManager.stop();
                   dispatch(stopRecordingState(errMsg));
+                  alert(`Could not start recording: ${errMsg}`);
                 });
             }
           },
@@ -251,7 +254,7 @@ export function useRecordingSession(openSettings: () => void) {
             await stopVideoCapture();
             await audioCaptureManager.stop();
             await keepAliveManager.stop();
-            finalizeAndFlush();
+            await finalizeAndFlush();
             const existingError =
               store.getState().mediaControl.streamError ?? undefined;
             dispatch(stopRecordingState(existingError));

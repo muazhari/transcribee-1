@@ -31,7 +31,12 @@ import {
   hasVisualTranscriptCue,
   selectContextFrames,
 } from "../src/lib/services/videoCapture";
-import { evaluateVideoMomentDecision } from "../src/lib/services/gemini";
+import {
+  evaluateVideoMomentDecision,
+  parseDataUrl,
+} from "../src/lib/services/gemini";
+import { normalizeLoadedConfig } from "../src/lib/store/store";
+import { initialConfigState } from "../src/lib/store/slices/configSlice";
 import {
   buildSegmentSubtitleCues,
   buildStitchedSubtitleCues,
@@ -256,6 +261,43 @@ describe("transcriptionSlice archiving & segment splitting", () => {
       false,
     );
   });
+
+  test("drops empty translation tokens (e.g. <end>) during archiving", () => {
+    let state = transcriptionReducer(undefined, setSessionId("sess-tr"));
+    const tokens: Transcript[] = [];
+    for (let seg = 0; seg < 4; seg++) {
+      tokens.push(
+        makeTranscript(`tr-end-${seg}`, {
+          sessionId: "sess-tr",
+          speakerId: String((seg % 2) + 1),
+          text: "<end>",
+          translationStatus: "translation",
+          language: "id",
+        }),
+      );
+      for (let w = 0; w < 18; w++) {
+        tokens.push(
+          makeTranscript(`tr-w-${seg}-${w}`, {
+            sessionId: "sess-tr",
+            speakerId: String((seg % 2) + 1),
+            text: ` tok${seg}_${w}`,
+          }),
+        );
+      }
+      tokens.push(
+        makeTranscript(`tr-orig-end-${seg}`, {
+          sessionId: "sess-tr",
+          speakerId: String((seg % 2) + 1),
+          text: "<end>",
+        }),
+      );
+    }
+    state = transcriptionReducer(state, updateTranscripts(tokens));
+    assert.equal(
+      state.finalTranscripts.some((t) => t.id === "tr-end-0"),
+      false,
+    );
+  });
 });
 
 describe("fitToTokenLimit", () => {
@@ -393,6 +435,131 @@ describe("SonioxStreamClient", () => {
       (globalThis as unknown as { window: unknown }).window = prevWindow;
       (globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWebSocket;
     }
+  });
+
+  test("fires onReconnected (not onOpen) on reconnectNow() after opening, and fails immediately if initial connect never opens", () => {
+    const createdSockets: FakeWs[] = [];
+    class FakeWs {
+      static OPEN = 1;
+      readyState = 0;
+      binaryType = "blob";
+      sent: unknown[] = [];
+      onopen: (() => void) | null = null;
+      onmessage: ((e: { data: string }) => void) | null = null;
+      onerror: ((e: unknown) => void) | null = null;
+      onclose: ((e: unknown) => void) | null = null;
+      constructor() {
+        createdSockets.push(this);
+      }
+      send(data: unknown) {
+        this.sent.push(data);
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    const prevWindow = globalThis.window;
+    const prevWebSocket = globalThis.WebSocket;
+    (globalThis as unknown as { window: unknown }).window = {};
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = FakeWs;
+
+    try {
+      const cfg = {
+        apiKey: "valid-key",
+        model: "stt-rt-v6",
+        languageHints: ["en"],
+        enableEndpointDetection: true,
+        enableLanguageIdentification: true,
+        enableTranslation: false,
+        translationMode: "two-way" as const,
+      };
+
+      // Case 1: reconnectNow() before onclose increments reconnectAttempts
+      const client = new SonioxStreamClient();
+      let openCount = 0;
+      let reconnectedCount = 0;
+      client.connect(cfg, {
+        onTokens: () => {},
+        onOpen: () => openCount++,
+        onReconnected: () => reconnectedCount++,
+      });
+
+      const first = createdSockets[0];
+      first.readyState = FakeWs.OPEN;
+      first.onopen?.();
+      assert.equal(openCount, 1);
+      assert.equal(reconnectedCount, 0);
+
+      // Socket becomes non-OPEN and reconnectNow() fires before onclose
+      first.readyState = 3;
+      client.reconnectNow();
+      const second = createdSockets[1];
+      second.readyState = FakeWs.OPEN;
+      second.onopen?.();
+      assert.equal(openCount, 1);
+      assert.equal(reconnectedCount, 1);
+      client.disconnect();
+
+      // Case 2: initial connection closes before ever opening -> immediate error + close, no retries
+      const failingClient = new SonioxStreamClient();
+      const errors: string[] = [];
+      let reconnectingCalls = 0;
+      let closedCalls = 0;
+      failingClient.connect(cfg, {
+        onTokens: () => {},
+        onError: (e) => errors.push(String(e)),
+        onReconnecting: () => reconnectingCalls++,
+        onClose: () => closedCalls++,
+      });
+      createdSockets[2].onclose?.({ code: 1006 });
+      assert.equal(reconnectingCalls, 0);
+      assert.equal(closedCalls, 1);
+      assert.ok(errors[0]?.includes("Could not connect to Soniox"));
+    } finally {
+      (globalThis as unknown as { window: unknown }).window = prevWindow;
+      (globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWebSocket;
+    }
+  });
+});
+
+describe("normalizeLoadedConfig & parseDataUrl", () => {
+  test("normalizeLoadedConfig rejects non-objects, migrates enableScreenVideo, and resets invalid languageHints", () => {
+    assert.equal(normalizeLoadedConfig(null), undefined);
+    assert.equal(normalizeLoadedConfig([]), undefined);
+    assert.equal(normalizeLoadedConfig("bad"), undefined);
+    assert.equal(normalizeLoadedConfig(42), undefined);
+
+    const migrated = normalizeLoadedConfig({
+      sonioxApiKey: "k1",
+      enableScreenVideo: true,
+      languageHints: "not-an-array",
+    });
+    assert.ok(migrated);
+    assert.equal(migrated.sonioxApiKey, "k1");
+    assert.equal(migrated.enableVideoCapture, true);
+    assert.equal(
+      "enableScreenVideo" in (migrated as unknown as Record<string, unknown>),
+      false,
+    );
+    assert.deepEqual(migrated.languageHints, initialConfigState.languageHints);
+
+    const badItems = normalizeLoadedConfig({ languageHints: ["en", 123] });
+    assert.deepEqual(badItems?.languageHints, initialConfigState.languageHints);
+  });
+
+  test("parseDataUrl rejects missing data: prefix and empty payloads", () => {
+    assert.equal(parseDataUrl("image/png;base64,AAAA", "image/png"), null);
+    assert.equal(parseDataUrl("data:image/jpeg;base64,", "image/jpeg"), null);
+    assert.equal(parseDataUrl("no-comma", "image/png"), null);
+    assert.deepEqual(
+      parseDataUrl("data:image/jpeg;base64,QUJD", "image/png"),
+      { mimeType: "image/jpeg", data: "QUJD" },
+    );
+    assert.deepEqual(parseDataUrl("data:,QUJD", "image/png"), {
+      mimeType: "image/png",
+      data: "QUJD",
+    });
   });
 });
 

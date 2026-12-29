@@ -10,15 +10,25 @@ import persistenceReducer from "./slices/persistenceSlice";
 
 const CONFIG_STORAGE_KEY = "transcribee:config";
 
-function normalizeLoadedConfig(rawConfig: Record<string, unknown>): ConfigState {
-  const merged: Record<string, unknown> = { ...initialConfigState, ...rawConfig };
+export function normalizeLoadedConfig(rawConfig: unknown): ConfigState | undefined {
+  if (!rawConfig || typeof rawConfig !== "object" || Array.isArray(rawConfig)) {
+    return undefined;
+  }
+  const raw = rawConfig as Record<string, unknown>;
+  const merged: Record<string, unknown> = { ...initialConfigState, ...raw };
   if (
-    rawConfig.enableVideoCapture === undefined &&
-    typeof rawConfig.enableScreenVideo === "boolean"
+    raw.enableVideoCapture === undefined &&
+    typeof raw.enableScreenVideo === "boolean"
   ) {
-    merged.enableVideoCapture = rawConfig.enableScreenVideo;
+    merged.enableVideoCapture = raw.enableScreenVideo;
   }
   delete merged.enableScreenVideo;
+  if (
+    !Array.isArray(merged.languageHints) ||
+    !merged.languageHints.every((h) => typeof h === "string")
+  ) {
+    merged.languageHints = initialConfigState.languageHints;
+  }
   return merged as unknown as ConfigState;
 }
 
@@ -27,16 +37,15 @@ function loadSavedConfig(): ConfigState | undefined {
   try {
     const raw = window.localStorage.getItem(CONFIG_STORAGE_KEY);
     if (raw) {
-      return normalizeLoadedConfig(JSON.parse(raw) as Record<string, unknown>);
+      const normalized = normalizeLoadedConfig(JSON.parse(raw));
+      if (normalized) return normalized;
     }
     // Migrate legacy redux-persist config so existing users keep their saved keys
     const legacy = window.localStorage.getItem("persist:root");
     if (legacy) {
       const root = JSON.parse(legacy) as { config?: string };
       if (root.config) {
-        return normalizeLoadedConfig(
-          JSON.parse(root.config) as Record<string, unknown>,
-        );
+        return normalizeLoadedConfig(JSON.parse(root.config));
       }
     }
   } catch (err) {

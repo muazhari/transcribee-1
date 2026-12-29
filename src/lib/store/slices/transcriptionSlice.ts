@@ -43,7 +43,10 @@ const buildSegments = (
     const text = cleanText(token.text);
 
     if (token.translationStatus === "translation") {
-      if (!text) continue;
+      if (!text) {
+        tokenOwner?.set(token, "drop");
+        continue;
+      }
       const list = bySpeaker[speakerId] ?? [];
       const valid = list.filter(
         (s) => !token.language || !s.language || s.language !== token.language,

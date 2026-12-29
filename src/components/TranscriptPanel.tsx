@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useEffect, useState, useSyncExternalStore } from "react";
+import { useRef, useEffect, useState, useMemo, useSyncExternalStore } from "react";
 import { useAppSelector } from "../lib/store/storeHooks";
 import { VideoFrame } from "../lib/services/db";
 import { AudioCaptureManager } from "../lib/services/audioCapture";
@@ -84,6 +84,21 @@ export default function TranscriptPanel({
   const pinKey = `${activeSession?.id ?? ""}:${isRecording}`;
   const [unpinnedKey, setUnpinnedKey] = useState<string | null>(null);
   const showScrollBottom = unpinnedKey === pinKey;
+
+  const nearestFrameByTranscriptId = useMemo(() => {
+    const map = new Map<string, VideoFrame | undefined>();
+    if (videoFrames.length === 0) return map;
+    for (const t of transcripts) {
+      map.set(
+        t.id,
+        findNearestFrame(videoFrames, t.startTimestamp, {
+          endTimestampMs: t.endTimestamp,
+          videoRanges,
+        }),
+      );
+    }
+    return map;
+  }, [transcripts, videoFrames, videoRanges]);
 
   // Attach live video MediaStream to preview video element
   useEffect(() => {
@@ -207,19 +222,19 @@ export default function TranscriptPanel({
         </WarningBanner>
       )}
 
-      {isCapturingVideo && videoMomentStatus?.method === "local-fallback" && (
+      {isCapturingVideo && videoMomentStatus?.method === "offline-fallback" && (
         <WarningBanner type="warning">
           <strong>Video Moments Fallback:</strong>{" "}
           {videoMomentStatus.model ?? "Decision API"} failed
           {videoMomentStatus.fallbackReason
             ? ` (${videoMomentStatus.fallbackReason})`
             : ""}{" "}
-          — using local rule-based capture.
+          — using offline capture.
         </WarningBanner>
       )}
 
       {isCapturingVideo &&
-        videoMomentStatus?.method === "decision-api" &&
+        videoMomentStatus?.method === "online" &&
         videoMomentStatus.fallbackReason && (
           <WarningBanner type="warning">
             <strong>Video Moments Error:</strong>{" "}
@@ -244,30 +259,30 @@ export default function TranscriptPanel({
                 <span
                   data-testid="video-moment-method-badge"
                   title={
-                    videoMomentStatus.method === "decision-api"
+                    videoMomentStatus.method === "online"
                       ? videoMomentStatus.fallbackReason
                         ? `${videoMomentStatus.model ?? "Decision API"} failed: ${videoMomentStatus.fallbackReason}`
-                        : `Video moments evaluated with ${videoMomentStatus.model ?? "Decision API"}`
-                      : videoMomentStatus.method === "local-fallback"
-                        ? `${videoMomentStatus.model ?? "Decision API"} failed${videoMomentStatus.fallbackReason ? `: ${videoMomentStatus.fallbackReason}` : ""} — fell back to local rule-based detection`
-                        : "Video moments evaluated locally using rule-based detection"
+                        : `Video moments evaluated online with ${videoMomentStatus.model ?? "Decision API"}`
+                      : videoMomentStatus.method === "offline-fallback"
+                        ? `${videoMomentStatus.model ?? "Decision API"} failed${videoMomentStatus.fallbackReason ? `: ${videoMomentStatus.fallbackReason}` : ""} — fell back to offline detection`
+                        : "Video moments evaluated offline"
                   }
                   className={`px-1.5 py-0.5 rounded border text-[0.625rem] font-semibold whitespace-nowrap ${
-                    videoMomentStatus.method === "decision-api" &&
+                    videoMomentStatus.method === "online" &&
                     !videoMomentStatus.fallbackReason
                       ? "bg-violet-950/60 border-violet-500/40 text-violet-200"
-                      : videoMomentStatus.method === "local-fallback" ||
-                          (videoMomentStatus.method === "decision-api" &&
+                      : videoMomentStatus.method === "offline-fallback" ||
+                          (videoMomentStatus.method === "online" &&
                             videoMomentStatus.fallbackReason)
                         ? "bg-orange-950/60 border-orange-500/40 text-orange-200"
                         : "bg-neutral-800 border-white/10 text-neutral-300"
                   }`}
                 >
-                  {videoMomentStatus.method === "decision-api"
-                    ? `${videoMomentStatus.fallbackReason ? "⚠️" : "✨"} ${videoMomentStatus.model ?? "Decision AI"}`
-                    : videoMomentStatus.method === "local-fallback"
-                      ? "⚠️ Local Fallback"
-                      : "⚡ Local Rules"}
+                  {videoMomentStatus.method === "online"
+                    ? `${videoMomentStatus.fallbackReason ? "⚠️" : "✨"} ${videoMomentStatus.model ?? "Online"}`
+                    : videoMomentStatus.method === "offline-fallback"
+                      ? "⚠️ Offline Fallback"
+                      : "⚡ Offline"}
                 </span>
               )}
             </div>
@@ -329,14 +344,7 @@ export default function TranscriptPanel({
                 key={transcript.id}
                 transcript={transcript}
                 onPlaySegment={handleTranscriptClick}
-                nearestFrame={
-                  videoFrames.length > 0
-                    ? findNearestFrame(videoFrames, transcript.startTimestamp, {
-                        endTimestampMs: transcript.endTimestamp,
-                        videoRanges,
-                      })
-                    : undefined
-                }
+                nearestFrame={nearestFrameByTranscriptId.get(transcript.id)}
                 onInspectFrame={setLightboxFrame}
               />
             ))

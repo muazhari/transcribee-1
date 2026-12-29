@@ -1646,7 +1646,7 @@ test.describe("Video Capture Suite", () => {
     await page.getByRole("button", { name: /🎙️ Start Recording/i }).click();
     await expect(
       page.getByTestId("video-moment-method-badge"),
-    ).toContainText("Local Rules");
+    ).toContainText("Offline");
     await expect(page.getByText(/Video Moments Fallback:/i)).toHaveCount(0);
     await expect(
       page.getByRole("button", { name: /Video Moments \(1\)/i }),
@@ -1667,7 +1667,7 @@ test.describe("Video Capture Suite", () => {
     await page.getByRole("button", { name: /⏹️ Stop Recording/i }).click();
   });
 
-  test("shows Local Fallback badge and warning banner on Decision API error and recovers on success", async ({
+  test("shows Offline Fallback badge and warning banner on Decision API error and recovers on success", async ({
     page,
   }) => {
     await setupMockEnvironment(page, {
@@ -1706,10 +1706,10 @@ test.describe("Video Capture Suite", () => {
       (window as any).__drawMockScreen?.("Slide 2: Rate Limited", "#7c2d12");
     });
 
-    await expect(badge).toContainText("Local Fallback", { timeout: 6000 });
+    await expect(badge).toContainText("Offline Fallback", { timeout: 6000 });
     await expect(
       page.getByText(
-        /Video Moments Fallback:.*gemini-decision-2 failed.*using local rule-based capture\./i,
+        /Video Moments Fallback:.*gemini-decision-2 failed.*using offline capture\./i,
       ),
     ).toBeVisible();
     await expect(
@@ -1731,7 +1731,7 @@ test.describe("Video Capture Suite", () => {
     await page.getByRole("button", { name: /⏹️ Stop Recording/i }).click();
   });
 
-  test("respects explicit video moments method selections (local-only and decision-api)", async ({
+  test("respects explicit video moments method selections (offline and online)", async ({
     page,
   }) => {
     await setupMockEnvironment(page, {
@@ -1741,17 +1741,17 @@ test.describe("Video Capture Suite", () => {
         audioRouting: "mic-only",
         googleApiKey: "decision-mode-key",
         decisionModel: "gemini-decision-2",
-        videoMomentsMethod: "local-only",
+        videoMomentsMethod: "offline",
       },
     });
     await page.goto("/");
 
-    // Rule-based (Offline) skips Decision API even when Google API key is configured
+    // Offline skips Decision API even when Google API key is configured
     await page.getByRole("button", { name: "+ New Session" }).click();
     await page.getByRole("button", { name: /🎙️ Start Recording/i }).click();
 
     const badge = page.getByTestId("video-moment-method-badge");
-    await expect(badge).toContainText("Local Rules");
+    await expect(badge).toContainText("Offline");
     await expect(
       page.getByRole("button", { name: /Video Moments \(1\)/i }),
     ).toBeVisible({ timeout: 5000 });
@@ -1759,14 +1759,14 @@ test.describe("Video Capture Suite", () => {
       await page.evaluate(() => (window as any).__decisionRequests.length),
     ).toBe(0);
 
-    // Switch live to Gemini Decision (Online) where the API errors -> no local fallback capture
+    // Switch live to Online where the API errors -> no offline fallback capture
     await page.evaluate(() => {
       (window as any).__mockDecisionHandler = () => ({ status: 500 });
     });
     await page.locator('button[title="Open Settings"]').click();
     await page
       .locator('select[name="videoMomentsMethod"]')
-      .selectOption("decision-api");
+      .selectOption("online");
     await page.getByRole("button", { name: "Save", exact: true }).click();
 
     await expect(badge).toContainText("gemini-decision-2");

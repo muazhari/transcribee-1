@@ -10,6 +10,7 @@ import {
 } from "../lib/store/slices/persistenceSlice";
 import { setSessionId } from "../lib/store/slices/transcriptionSlice";
 import { clearChatHistory } from "../lib/store/slices/chatContextSlice";
+import { setStreamError } from "../lib/store/slices/mediaControlSlice";
 import {
   useResizablePanels,
   MIN_LEFT_WIDTH,
@@ -232,6 +233,7 @@ export default function Home() {
       dispatch(setActiveSession(session));
       dispatch(setSessionId(session.id));
       dispatch(clearChatHistory());
+      dispatch(setStreamError(null));
       setPinnedChatFrame(null);
       setPendingPlaybackSeekMs(null);
       setActiveTab("transcription");

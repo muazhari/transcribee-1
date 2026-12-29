@@ -36,6 +36,7 @@ export class SonioxStreamClient {
   private callbacks: SonioxCallbacks | null = null;
   private currentConfig: SonioxConfig | null = null;
   private isIntentionallyClosed: boolean = false;
+  private hasOpened: boolean = false;
   private reconnectAttempts: number = 0;
   private readonly maxReconnectAttempts: number = 8;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -51,6 +52,7 @@ export class SonioxStreamClient {
     }
 
     this.isIntentionallyClosed = false;
+    this.hasOpened = false;
     this.currentConfig = config;
     this.callbacks = callbacks;
     this.reconnectAttempts = 0;
@@ -82,7 +84,8 @@ export class SonioxStreamClient {
       this.ws.onopen = () => {
         if (!this.currentConfig || !this.ws) return;
 
-        const isReconnect = this.reconnectAttempts > 0;
+        const isReconnect = this.hasOpened;
+        this.hasOpened = true;
         this.reconnectAttempts = 0;
 
         const translation = this.currentConfig.enableTranslation
@@ -174,6 +177,14 @@ export class SonioxStreamClient {
           return;
         }
 
+        if (!this.hasOpened) {
+          this.callbacks?.onError?.(
+            "Could not connect to Soniox transcription service.",
+          );
+          this.callbacks?.onClose?.();
+          return;
+        }
+
         // Unexpected disconnect (screen off, sleep wake, network blip) -> auto-reconnect
         if (this.reconnectAttempts < this.maxReconnectAttempts) {
           this.reconnectAttempts++;
@@ -233,13 +244,13 @@ export class SonioxStreamClient {
   updateConfig(config: SonioxConfig): void {
     this.currentConfig = config;
     if (!this.isIntentionallyClosed && this.ws) {
-      this.reconnectAttempts = 1;
       this.attemptConnect();
     }
   }
 
   disconnect(): void {
     this.isIntentionallyClosed = true;
+    this.hasOpened = false;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;

@@ -79,7 +79,7 @@ type MessageContentBlock =
   | { type: "text"; text: string }
   | { type: "media"; mimeType: string; data: string };
 
-function parseDataUrl(
+export function parseDataUrl(
   dataUrl: string,
   fallbackMime: string,
 ): { mimeType: string; data: string } | null {
@@ -87,6 +87,7 @@ function parseDataUrl(
   if (commaIdx === -1) return null;
   const meta = dataUrl.slice(0, commaIdx);
   const data = dataUrl.slice(commaIdx + 1);
+  if (!meta.startsWith("data:") || !data) return null;
   const mimeType = meta.replace(/^data:/, "").split(";")[0] || fallbackMime;
   return { mimeType, data };
 }
