@@ -1,4 +1,5 @@
 import { db } from "./db";
+import { VIDEO_CAPTURE_CONSTRAINTS } from "./videoCapture";
 
 export interface ResamplerState {
   position: number;
@@ -37,12 +38,6 @@ const getAudioContextClass = () =>
   window.AudioContext ||
   (window as unknown as { webkitAudioContext: typeof AudioContext })
     .webkitAudioContext;
-
-const SCREEN_VIDEO_CONSTRAINTS: MediaTrackConstraints = {
-  frameRate: { ideal: 15, max: 30 },
-  width: { ideal: 1280 },
-  height: { ideal: 720 },
-};
 
 export class AudioCaptureManager {
   private audioContext: AudioContext | null = null;
@@ -170,7 +165,7 @@ export class AudioCaptureManager {
       if (getSpeaker) {
         this.speakerStream = await navigator.mediaDevices.getDisplayMedia({
           audio: true,
-          video: SCREEN_VIDEO_CONSTRAINTS,
+          video: VIDEO_CAPTURE_CONSTRAINTS,
         });
         if (this.speakerStream.getAudioTracks().length === 0) {
           throw new Error(

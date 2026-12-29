@@ -49,14 +49,21 @@ const MIME_CANDIDATES = [
   "video/webm",
 ];
 
+export const VIDEO_CAPTURE_CONSTRAINTS: MediaTrackConstraints = {
+  frameRate: { ideal: 15, max: 30 },
+  width: { ideal: 1920 },
+  height: { ideal: 1080 },
+};
+
 const DIFF_WIDTH = 16;
 const DIFF_HEIGHT = 9;
 const DIFF_THRESHOLD = 12;
 const MIN_AUTO_FRAME_INTERVAL_MS = 4_000;
 const MAX_AUTO_FRAME_INTERVAL_MS = 30_000;
 const SAMPLE_CHECK_INTERVAL_MS = 3_000;
-const MAX_FRAME_WIDTH = 960;
-const JPEG_QUALITY = 0.72;
+const MAX_FRAME_WIDTH = 1920;
+const JPEG_QUALITY = 0.85;
+const VIDEO_BITS_PER_SECOND = 3_000_000;
 const TIMESLICE_MS = 5_000;
 const STOP_TIMEOUT_MS = 2_000;
 
@@ -505,15 +512,9 @@ export class VideoCaptureManager {
     let stream: MediaStream | null = null;
     let ownsStream = false;
 
-    const videoConstraints: MediaTrackConstraints = {
-      frameRate: { ideal: 15, max: 30 },
-      width: { ideal: 1280 },
-      height: { ideal: 720 },
-    };
-
     if (source === "camera") {
       stream = await navigator.mediaDevices.getUserMedia({
-        video: videoConstraints,
+        video: VIDEO_CAPTURE_CONSTRAINTS,
         audio: false,
       });
       ownsStream = true;
@@ -528,7 +529,7 @@ export class VideoCaptureManager {
         ownsStream = false;
       } else {
         stream = await navigator.mediaDevices.getDisplayMedia({
-          video: videoConstraints,
+          video: VIDEO_CAPTURE_CONSTRAINTS,
           audio: false,
         });
         ownsStream = true;
@@ -545,6 +546,11 @@ export class VideoCaptureManager {
           ? "No video track found from camera."
           : "No video track found in selected screen share.",
       );
+    }
+
+    // Hint encoders to favor sharp text/UI edges over motion smoothing on screen shares.
+    if (source === "screen" && "contentHint" in videoTrack) {
+      videoTrack.contentHint = "detail";
     }
 
     this.sourceStream = stream;
@@ -588,7 +594,7 @@ export class VideoCaptureManager {
 
     try {
       const recorderOptions: MediaRecorderOptions = {
-        videoBitsPerSecond: 1_000_000,
+        videoBitsPerSecond: VIDEO_BITS_PER_SECOND,
         ...(selectedMime ? { mimeType: selectedMime } : {}),
       };
       const recorder = new MediaRecorder(recordStream, recorderOptions);
@@ -723,6 +729,8 @@ export class VideoCaptureManager {
     const ctx = canvas.getContext("2d");
     if (!ctx) return null;
 
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
     ctx.drawImage(video, 0, 0, width, height);
     const dataUrl = canvas.toDataURL("image/jpeg", JPEG_QUALITY);
 
