@@ -25,8 +25,10 @@ import {
   computeTileRgbDiff,
   evaluateLocalVideoMoment,
   findNearestFrame,
+  getCameraDeviceId,
   getMaxContextFrames,
   getTargetVideoBitrate,
+  getVideoSourceKind,
   getVideoTimeRanges,
   hasVisualTranscriptCue,
   selectContextFrames,
@@ -1660,5 +1662,16 @@ describe("useResizablePanels helpers", () => {
       clampedMainCollapsed.left,
       1280 - COLLAPSED_RAIL_WIDTH - MIN_RIGHT_WIDTH,
     );
+  });
+});
+
+describe("video capture source helpers", () => {
+  test("parses screen, default camera, and specific camera deviceId sources", () => {
+    assert.equal(getVideoSourceKind("screen"), "screen");
+    assert.equal(getVideoSourceKind("camera"), "camera");
+    assert.equal(getVideoSourceKind("camera:usb-1"), "camera");
+    assert.equal(getCameraDeviceId("screen"), undefined);
+    assert.equal(getCameraDeviceId("camera"), undefined);
+    assert.equal(getCameraDeviceId("camera:usb-1"), "usb-1");
   });
 });

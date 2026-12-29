@@ -29,7 +29,17 @@ import {
   GEMINI_THINKING_LEVELS,
 } from "../lib/services/gemini";
 
+import {
+  getCameraDeviceId,
+  type VideoCaptureSource,
+} from "../lib/services/videoCapture";
+
 const STT_MODEL_OPTIONS = ["stt-rt-v6", "stt-rt-v5"];
+
+const isValidVideoSource = (v: unknown): v is VideoCaptureSource =>
+  v === "screen" ||
+  v === "camera" ||
+  (typeof v === "string" && v.startsWith("camera:") && v.length > 7);
 
 interface ComboInputProps {
   label: string;
@@ -153,7 +163,10 @@ const settingsFormSchema = z.object({
   translationLanguageB: z.string(),
   audioRouting: z.enum(["mix", "mic-only", "speaker-only"]),
   enableKeepAwake: z.boolean(),
-  videoCaptureSource: z.enum(["screen", "camera"]),
+  videoCaptureSource: z.custom<VideoCaptureSource>(
+    isValidVideoSource,
+    "Invalid video capture source",
+  ),
   videoMomentsMethod: z.enum(["auto", "online", "offline"]),
 });
 
@@ -185,6 +198,43 @@ export default function SettingsDrawer({
     () => Boolean(navigator.mediaDevices?.getUserMedia),
     () => true,
   );
+  const [cameras, setCameras] = useState<{ deviceId: string; label: string }[]>(
+    [],
+  );
+
+  useEffect(() => {
+    if (!isOpen || !hasUserMedia || !navigator.mediaDevices?.enumerateDevices) {
+      return;
+    }
+    let cancelled = false;
+    const loadCameras = () => {
+      navigator.mediaDevices
+        .enumerateDevices()
+        .then((devices) => {
+          if (cancelled) return;
+          const seen = new Set<string>();
+          const found: { deviceId: string; label: string }[] = [];
+          for (const d of devices) {
+            if (d.kind !== "videoinput" || !d.deviceId || seen.has(d.deviceId)) {
+              continue;
+            }
+            seen.add(d.deviceId);
+            found.push({
+              deviceId: d.deviceId,
+              label: d.label || `Camera ${found.length + 1}`,
+            });
+          }
+          setCameras(found);
+        })
+        .catch(() => {});
+    };
+    loadCameras();
+    navigator.mediaDevices.addEventListener?.("devicechange", loadCameras);
+    return () => {
+      cancelled = true;
+      navigator.mediaDevices.removeEventListener?.("devicechange", loadCameras);
+    };
+  }, [isOpen, hasUserMedia]);
 
   const formValues = useMemo(
     () => ({
@@ -245,6 +295,32 @@ export default function SettingsDrawer({
     value: lang.code,
     label: `[${lang.code}] ${lang.name}`,
   }));
+
+  const videoSourceOptions = [
+    {
+      value: "screen",
+      label: `Screen${!hasDisplayMedia ? " (Not supported on this device)" : ""}`,
+      disabled: !hasDisplayMedia,
+    },
+    {
+      value: "camera",
+      label: `Camera${!hasUserMedia ? " (Not supported on this device)" : cameras.length > 0 ? " (Default)" : ""}`,
+      disabled: !hasUserMedia,
+    },
+    ...cameras.map((cam) => ({
+      value: `camera:${cam.deviceId}`,
+      label: `Camera: ${cam.label}`,
+      disabled: !hasUserMedia,
+    })),
+  ];
+  const savedCameraId = getCameraDeviceId(config.videoCaptureSource);
+  if (savedCameraId && !cameras.some((c) => c.deviceId === savedCameraId)) {
+    videoSourceOptions.push({
+      value: config.videoCaptureSource,
+      label: "Camera (Saved)",
+      disabled: !hasUserMedia,
+    });
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
@@ -497,18 +573,7 @@ export default function SettingsDrawer({
           <Select
             label="Video Capture Source"
             error={errors.videoCaptureSource?.message}
-            options={[
-              {
-                value: "screen",
-                label: `Screen${!hasDisplayMedia ? " (Not supported on this device)" : ""}`,
-                disabled: !hasDisplayMedia,
-              },
-              {
-                value: "camera",
-                label: `Camera${!hasUserMedia ? " (Not supported on this device)" : ""}`,
-                disabled: !hasUserMedia,
-              },
-            ]}
+            options={videoSourceOptions}
             {...register("videoCaptureSource")}
           />
 

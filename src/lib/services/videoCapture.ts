@@ -1,10 +1,7 @@
 import { db, Transcript, VideoChunk, VideoFrame } from "./db";
 import { SCREEN_VIDEO_CONSTRAINTS } from "./audioCapture";
 import { triggerBlobDownload } from "../utils/exportUtils";
-import {
-  DEFAULT_DECISION_MODEL,
-  evaluateVideoMomentDecision,
-} from "./gemini";
+import { DEFAULT_DECISION_MODEL, evaluateVideoMomentDecision } from "./gemini";
 import {
   buildSegmentSubtitleCues,
   buildStitchedSubtitleCues,
@@ -39,7 +36,24 @@ export function getMaxContextFrames(
   return Math.max(1, Math.min(totalFrames, Math.ceil(totalFrames * ratio)));
 }
 
-export type VideoCaptureSource = "screen" | "camera";
+export type VideoCaptureSource = "screen" | "camera" | `camera:${string}`;
+
+const CAMERA_SOURCE_PREFIX = "camera:";
+
+export function getVideoSourceKind(
+  source: VideoCaptureSource,
+): "screen" | "camera" {
+  return source === "camera" || source.startsWith(CAMERA_SOURCE_PREFIX)
+    ? "camera"
+    : "screen";
+}
+
+export function getCameraDeviceId(
+  source: VideoCaptureSource,
+): string | undefined {
+  if (!source.startsWith(CAMERA_SOURCE_PREFIX)) return undefined;
+  return source.slice(CAMERA_SOURCE_PREFIX.length) || undefined;
+}
 
 export type VideoMomentsMethod = "auto" | "online" | "offline";
 
@@ -119,10 +133,7 @@ const CAMERA_VIDEO_CONSTRAINTS: MediaTrackConstraints = {
 };
 
 // Scale MediaRecorder bitrate to track resolution so dense text stays sharp without bloating smaller streams.
-export function getTargetVideoBitrate(
-  width?: number,
-  height?: number,
-): number {
+export function getTargetVideoBitrate(width?: number, height?: number): number {
   if (!width || !height) return 4_000_000;
   const pixels = width * height;
   if (pixels <= 1280 * 720) return 2_500_000;
@@ -717,7 +728,7 @@ export class VideoCaptureManager {
   private googleApiKey = "";
   private decisionModel = DEFAULT_DECISION_MODEL;
   private momentMethod: VideoMomentsMethod = "auto";
-  private source: VideoCaptureSource = "screen";
+  private source: "screen" | "camera" = "screen";
   private momentStatus: VideoMomentStatus | null = null;
   private getRecentTranscript: (() => string) | null = null;
   private isEvaluatingAutoFrame = false;
@@ -798,7 +809,8 @@ export class VideoCaptureManager {
       this.googleApiKey = config.googleApiKey.trim();
     }
     if (config.decisionModel !== undefined) {
-      this.decisionModel = config.decisionModel.trim() || DEFAULT_DECISION_MODEL;
+      this.decisionModel =
+        config.decisionModel.trim() || DEFAULT_DECISION_MODEL;
     }
     if (config.momentMethod !== undefined) {
       this.momentMethod = config.momentMethod;
@@ -838,9 +850,17 @@ export class VideoCaptureManager {
     let stream: MediaStream | null = null;
     let ownsStream = false;
 
-    if (source === "camera") {
+    const sourceKind = getVideoSourceKind(source);
+    const cameraDeviceId = getCameraDeviceId(source);
+
+    if (sourceKind === "camera") {
       stream = await navigator.mediaDevices.getUserMedia({
-        video: CAMERA_VIDEO_CONSTRAINTS,
+        video: cameraDeviceId
+          ? {
+              ...CAMERA_VIDEO_CONSTRAINTS,
+              deviceId: { exact: cameraDeviceId },
+            }
+          : CAMERA_VIDEO_CONSTRAINTS,
         audio: false,
       });
       ownsStream = true;
@@ -868,14 +888,14 @@ export class VideoCaptureManager {
         stream.getTracks().forEach((t) => t.stop());
       }
       throw new Error(
-        source === "camera"
+        sourceKind === "camera"
           ? "No video track found from camera."
           : "No video track found in selected screen share.",
       );
     }
 
     // Prioritize spatial sharpness/text readability over motion smoothness on screen shares
-    if (source === "screen" && "contentHint" in videoTrack) {
+    if (sourceKind === "screen" && "contentHint" in videoTrack) {
       try {
         videoTrack.contentHint = "detail";
       } catch {
@@ -891,7 +911,7 @@ export class VideoCaptureManager {
     this.segmentId = crypto.randomUUID();
     this.segmentStartTimestamp = Math.max(offsetTimestamp, getTimestampMs());
     this.getTimestampMs = getTimestampMs;
-    this.source = source;
+    this.source = sourceKind;
     this.googleApiKey = googleApiKey.trim();
     this.decisionModel = decisionModel.trim() || DEFAULT_DECISION_MODEL;
     this.momentMethod = momentMethod;
@@ -1119,8 +1139,7 @@ export class VideoCaptureManager {
     const hasDecisionCredentials = Boolean(
       this.googleApiKey && this.decisionModel,
     );
-    const useOnline =
-      this.momentMethod !== "offline" && hasDecisionCredentials;
+    const useOnline = this.momentMethod !== "offline" && hasDecisionCredentials;
     const recentTranscript = this.getRecentTranscript?.().trim() || "";
     const hasCue = hasVisualTranscriptCue(recentTranscript);
 
@@ -1301,7 +1320,8 @@ export class VideoCaptureManager {
         { grid, edgeDensity },
       ];
     }
-    const thumbUrl = precomputedThumbnail ?? this.renderDecisionThumbnail(video);
+    const thumbUrl =
+      precomputedThumbnail ?? this.renderDecisionThumbnail(video);
     if (thumbUrl) {
       this.recentCapturedDataUrls = [
         ...this.recentCapturedDataUrls.slice(-(MAX_DECISION_HISTORY - 1)),

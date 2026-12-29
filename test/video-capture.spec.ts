@@ -440,6 +440,79 @@ test.describe("Video Capture Suite", () => {
     await page.getByRole("button", { name: /⏹️ Stop Recording/i }).click();
   });
 
+  test("lists specific cameras in Video Capture Source and switches camera device mid-recording", async ({
+    page,
+  }) => {
+    await setupMockEnvironment(page, {
+      seedConfig: {
+        enableVideoCapture: true,
+        videoCaptureSource: "camera:cam-1",
+        audioRouting: "mic-only",
+      },
+      cameras: [
+        { deviceId: "cam-1", label: "Built-in Camera" },
+        { deviceId: "cam-2", label: "USB Webcam" },
+      ],
+    });
+    await page.goto("/");
+
+    await page.getByRole("button", { name: "+ New Session" }).click();
+    await page.getByRole("button", { name: /🎙️ Start Recording/i }).click();
+    await expect(page.getByText("Live Video")).toBeVisible();
+    await expect(page.getByText("Camera", { exact: true })).toBeVisible();
+
+    expect(
+      await page.evaluate(() => (window as any).__cameraDeviceRequests),
+    ).toEqual([{ exact: "cam-1" }]);
+
+    // Open settings mid-recording -> both cameras are listed in Video Capture Source
+    await page.locator('button[title="Open Settings"]').click();
+    const sourceSelect = page.locator('select[name="videoCaptureSource"]');
+    await expect(sourceSelect).toHaveValue("camera:cam-1");
+    await expect(
+      sourceSelect.locator('option[value="camera:cam-1"]'),
+    ).toHaveText("Camera: Built-in Camera");
+    await expect(
+      sourceSelect.locator('option[value="camera:cam-2"]'),
+    ).toHaveText("Camera: USB Webcam");
+
+    // Switch to USB Webcam mid-recording
+    await sourceSelect.selectOption("camera:cam-2");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+
+    await expect
+      .poll(() =>
+        page.evaluate(() => (window as any).__cameraDeviceRequests),
+      )
+      .toEqual([{ exact: "cam-1" }, { exact: "cam-2" }]);
+    await expect(page.getByText("Camera", { exact: true })).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const video = document.querySelector(
+            "video",
+          ) as HTMLVideoElement | null;
+          return {
+            hasSrc: Boolean(video?.srcObject),
+            width: video?.videoWidth ?? 0,
+          };
+        }),
+      )
+      .toEqual({ hasSrc: true, width: 320 });
+
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            JSON.parse(localStorage.getItem("transcribee:config") || "{}")
+              .videoCaptureSource,
+        ),
+      )
+      .toBe("camera:cam-2");
+
+    await page.getByRole("button", { name: /⏹️ Stop Recording/i }).click();
+  });
+
   test("centers playback controls, avoids auto-scroll while video is in view, and layers fullscreen controls cleanly", async ({
     page,
   }) => {

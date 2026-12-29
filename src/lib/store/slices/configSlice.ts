@@ -4,7 +4,10 @@ import {
   DEFAULT_GEMINI_MODEL,
   DEFAULT_GEMINI_THINKING_LEVEL,
 } from "../../services/gemini";
-import type { VideoMomentsMethod } from "../../services/videoCapture";
+import type {
+  VideoCaptureSource,
+  VideoMomentsMethod,
+} from "../../services/videoCapture";
 
 export interface ConfigState {
   sonioxApiKey: string;
@@ -24,7 +27,7 @@ export interface ConfigState {
   translationLanguageB: string;
   enableKeepAwake: boolean;
   enableVideoCapture: boolean;
-  videoCaptureSource: "screen" | "camera";
+  videoCaptureSource: VideoCaptureSource;
   videoMomentsMethod: VideoMomentsMethod;
 }
 

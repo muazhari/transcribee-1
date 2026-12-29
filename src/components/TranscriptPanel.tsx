@@ -12,6 +12,7 @@ import { VideoFrame } from "../lib/services/db";
 import { AudioCaptureManager } from "../lib/services/audioCapture";
 import {
   findNearestFrame,
+  getVideoSourceKind,
   videoCaptureManager,
 } from "../lib/services/videoCapture";
 import { getDefaultSessionTitle } from "../lib/utils/transcriptUtils";
@@ -79,8 +80,8 @@ export default function TranscriptPanel({
     () => Boolean(navigator.mediaDevices?.getUserMedia),
     () => true,
   );
-  const canCaptureVideo =
-    videoCaptureSource === "camera" ? hasUserMedia : hasDisplayMedia;
+  const isCameraSource = getVideoSourceKind(videoCaptureSource) === "camera";
+  const canCaptureVideo = isCameraSource ? hasUserMedia : hasDisplayMedia;
 
   const containerRef = useRef<HTMLDivElement>(null);
   const liveVideoRef = useRef<HTMLVideoElement>(null);
@@ -178,8 +179,8 @@ export default function TranscriptPanel({
     );
 
   const defaultTitle = getDefaultSessionTitle(activeSession.createdAt);
-  const sourceIcon = videoCaptureSource === "camera" ? "📷" : "🖥️";
-  const sourceLabel = videoCaptureSource === "camera" ? "Camera" : "Screen";
+  const sourceIcon = isCameraSource ? "📷" : "🖥️";
+  const sourceLabel = isCameraSource ? "Camera" : "Screen";
 
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-neutral-900 text-white min-w-0 overflow-hidden">

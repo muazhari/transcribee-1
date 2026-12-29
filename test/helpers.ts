@@ -30,7 +30,7 @@ export interface MockConfigOverrides {
   translationLanguageB?: string;
   enableKeepAwake?: boolean;
   enableVideoCapture?: boolean;
-  videoCaptureSource?: "screen" | "camera";
+  videoCaptureSource?: "screen" | "camera" | `camera:${string}`;
   videoMomentsMethod?: "auto" | "online" | "offline";
 }
 
@@ -43,6 +43,7 @@ export interface SetupMockOptions {
   audioSamplesPerRecording?: number;
   disableDisplayMedia?: boolean;
   displayMediaNoAudio?: boolean;
+  cameras?: Array<{ deviceId: string; label: string }>;
 }
 
 export const DEFAULT_MOCK_TOKENS: MockToken[] = [
@@ -88,6 +89,7 @@ export async function setupMockEnvironment(
     audioSamplesPerRecording = 32000, // 2.0s at 16kHz -> auto-flushes to IndexedDB
     disableDisplayMedia = false,
     displayMediaNoAudio = false,
+    cameras = [],
   } = options;
 
   await page.addInitScript(
@@ -100,6 +102,7 @@ export async function setupMockEnvironment(
       sampleCount,
       noDisplayMedia,
       noDisplayAudio,
+      mockCameras,
     }) => {
       (window as any).__sentWsConfigs = [];
       (window as any).__playedAudioBuffers = [];
@@ -107,6 +110,7 @@ export async function setupMockEnvironment(
       (window as any).__decisionRequests = [];
       (window as any).__userMediaCalls = 0;
       (window as any).__cameraMediaCalls = 0;
+      (window as any).__cameraDeviceRequests = [];
       (window as any).__displayMediaCalls = 0;
       (window as any).__wakeLockRequested = 0;
       (window as any).__wakeLockReleased = 0;
@@ -422,6 +426,11 @@ export async function setupMockEnvironment(
       (window.navigator.mediaDevices as any).enumerateDevices = async () => [
         { kind: "audioinput", deviceId: "default", label: "Mock Mic" },
         { kind: "audiooutput", deviceId: "default", label: "Mock Speaker" },
+        ...mockCameras.map((c: { deviceId: string; label: string }) => ({
+          kind: "videoinput",
+          deviceId: c.deviceId,
+          label: c.label,
+        })),
       ];
       const createCanvasVideoTrack = (
         label: string,
@@ -472,6 +481,13 @@ export async function setupMockEnvironment(
       ) => {
         if (constraints?.video) {
           (window as any).__cameraMediaCalls++;
+          const videoConstraints =
+            typeof constraints.video === "object"
+              ? constraints.video
+              : undefined;
+          (window as any).__cameraDeviceRequests.push(
+            videoConstraints?.deviceId ?? null,
+          );
           const videoTrack = createCanvasVideoTrack(
             "Camera 1: Presenter",
             "#0f766e",
@@ -620,6 +636,7 @@ export async function setupMockEnvironment(
       sampleCount: audioSamplesPerRecording,
       noDisplayMedia: disableDisplayMedia,
       noDisplayAudio: displayMediaNoAudio,
+      mockCameras: cameras,
     },
   );
 }
