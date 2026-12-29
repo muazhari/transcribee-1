@@ -1566,6 +1566,10 @@ test.describe("Video Capture Suite", () => {
     await page.getByRole("button", { name: "+ New Session" }).click();
     await page.getByRole("button", { name: /🎙️ Start Recording/i }).click();
     await expect(page.getByText("GOOD", { exact: true })).toBeVisible();
+    await expect(
+      page.getByTestId("video-moment-method-badge"),
+    ).toContainText("gemini-decision-1");
+    await expect(page.getByText(/Video Moments Fallback:/i)).toHaveCount(0);
 
     // Initial slide approved via configured gemini-decision-1
     await expect(
@@ -1641,6 +1645,10 @@ test.describe("Video Capture Suite", () => {
     await page.getByRole("button", { name: "+ New Session" }).click();
     await page.getByRole("button", { name: /🎙️ Start Recording/i }).click();
     await expect(
+      page.getByTestId("video-moment-method-badge"),
+    ).toContainText("Local Rules");
+    await expect(page.getByText(/Video Moments Fallback:/i)).toHaveCount(0);
+    await expect(
       page.getByRole("button", { name: /Video Moments \(1\)/i }),
     ).toBeVisible({ timeout: 5000 });
 
@@ -1655,6 +1663,70 @@ test.describe("Video Capture Suite", () => {
     expect(
       await page.evaluate(() => (window as any).__decisionRequests.length),
     ).toBe(countBeforeFallback);
+
+    await page.getByRole("button", { name: /⏹️ Stop Recording/i }).click();
+  });
+
+  test("shows Local Fallback badge and warning banner on Decision API error and recovers on success", async ({
+    page,
+  }) => {
+    await setupMockEnvironment(page, {
+      seedConfig: {
+        enableVideoCapture: true,
+        videoCaptureSource: "screen",
+        audioRouting: "mic-only",
+        googleApiKey: "decision-error-key",
+        decisionModel: "gemini-decision-2",
+      },
+    });
+    await page.goto("/");
+
+    await page.evaluate(() => {
+      let callIdx = 0;
+      (window as any).__mockDecisionHandler = () => {
+        callIdx++;
+        if (callIdx === 1) return { isImportant: 0.96, isNew: 0.99 };
+        if (callIdx === 2) return { status: 429 };
+        return { isImportant: 0.95, isNew: 0.95 };
+      };
+    });
+
+    await page.getByRole("button", { name: "+ New Session" }).click();
+    await page.getByRole("button", { name: /🎙️ Start Recording/i }).click();
+
+    const badge = page.getByTestId("video-moment-method-badge");
+    await expect(badge).toContainText("gemini-decision-2");
+    await expect(
+      page.getByRole("button", { name: /Video Moments \(1\)/i }),
+    ).toBeVisible({ timeout: 5000 });
+
+    // Trigger Decision API 429 failure on next slide -> fallback indicator + banner + capture still succeeds
+    await page.waitForTimeout(4200);
+    await page.evaluate(() => {
+      (window as any).__drawMockScreen?.("Slide 2: Rate Limited", "#7c2d12");
+    });
+
+    await expect(badge).toContainText("Local Fallback", { timeout: 6000 });
+    await expect(
+      page.getByText(
+        /Video Moments Fallback:.*gemini-decision-2 failed.*using local rule-based capture\./i,
+      ),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /Video Moments \(2\)/i }),
+    ).toBeVisible({ timeout: 6000 });
+
+    // Subsequent slide where Decision API succeeds again -> badge recovers and warning banner clears
+    await page.waitForTimeout(4200);
+    await page.evaluate(() => {
+      (window as any).__drawMockScreen?.("Slide 3: Recovered", "#065f46");
+    });
+
+    await expect(badge).toContainText("gemini-decision-2", { timeout: 8000 });
+    await expect(page.getByText(/Video Moments Fallback:/i)).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: /Video Moments \(3\)/i }),
+    ).toBeVisible({ timeout: 6000 });
 
     await page.getByRole("button", { name: /⏹️ Stop Recording/i }).click();
   });

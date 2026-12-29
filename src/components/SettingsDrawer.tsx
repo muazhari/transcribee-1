@@ -137,9 +137,9 @@ function ComboInput({
 const settingsFormSchema = z.object({
   sonioxApiKey: z.string().min(1, "Soniox API Key is required"),
   googleApiKey: z.string(),
-  aiModel: z.string().trim().min(1, "Gemini model is required"),
+  aiModel: z.string().trim().min(1, "Gemini chat model is required"),
   aiThinkingLevel: z.string(),
-  decisionModel: z.string().trim().min(1, "Decision model is required"),
+  decisionModel: z.string().trim().min(1, "Gemini decision model is required"),
   transcriptionModel: z.string().trim().min(1, "STT model is required"),
   languageHints: z
     .array(z.string())
@@ -316,13 +316,13 @@ export default function SettingsDrawer({
             control={control}
             render={({ field, fieldState }) => (
               <ComboInput
-                label="Gemini Model"
+                label="Gemini Chat Model"
                 name={field.name}
                 value={field.value}
                 onChange={field.onChange}
                 onBlur={field.onBlur}
                 options={GEMINI_MODEL_OPTIONS}
-                placeholder="Select or enter Gemini model"
+                placeholder="Select or enter Gemini chat model"
                 error={fieldState.error?.message}
               />
             )}
@@ -333,13 +333,13 @@ export default function SettingsDrawer({
             control={control}
             render={({ field, fieldState }) => (
               <ComboInput
-                label="Gemini Thinking Level"
+                label="Gemini Chat Thinking Level"
                 name={field.name}
                 value={field.value}
                 onChange={field.onChange}
                 onBlur={field.onBlur}
                 options={GEMINI_THINKING_LEVELS}
-                placeholder="Select or enter thinking level"
+                placeholder="Select or enter Gemini chat thinking level"
                 error={fieldState.error?.message}
               />
             )}
@@ -350,13 +350,13 @@ export default function SettingsDrawer({
             control={control}
             render={({ field, fieldState }) => (
               <ComboInput
-                label="Decision Model"
+                label="Gemini Decision Model"
                 name={field.name}
                 value={field.value}
                 onChange={field.onChange}
                 onBlur={field.onBlur}
                 options={GEMINI_DECISION_MODEL_OPTIONS}
-                placeholder="Select or enter decision model"
+                placeholder="Select or enter Gemini decision model"
                 error={fieldState.error?.message}
               />
             )}

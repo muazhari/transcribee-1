@@ -1,0 +1,15 @@
+{
+  "name": "video-moments-benchmark",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bench": "bun run src/run-benchmark.ts"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^3.8.1"
+  },
+  "trustedDependencies": [
+    "onnxruntime-node"
+  ]
+}

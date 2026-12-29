@@ -1,4 +1,5 @@
 import { createSlice, PayloadAction } from "@reduxjs/toolkit";
+import type { VideoMomentStatus } from "../../services/videoCapture";
 
 export interface MediaControlState {
   isRecording: boolean;
@@ -7,6 +8,7 @@ export interface MediaControlState {
   keepAliveActive: boolean;
   isCapturingVideo: boolean;
   videoStreamVersion: number;
+  videoMomentStatus: VideoMomentStatus | null;
   streamError: string | null;
 }
 
@@ -17,6 +19,7 @@ const initialState: MediaControlState = {
   keepAliveActive: false,
   isCapturingVideo: false,
   videoStreamVersion: 0,
+  videoMomentStatus: null,
   streamError: null,
 };
 
@@ -36,6 +39,7 @@ export const mediaControlSlice = createSlice({
       state.isReconnecting = false;
       state.keepAliveActive = false;
       state.isCapturingVideo = false;
+      state.videoMomentStatus = null;
       state.streamError = action.payload ?? null;
     },
     setStreamHealth: (state, action: PayloadAction<"good" | "poor" | "none">) => {
@@ -63,7 +67,15 @@ export const mediaControlSlice = createSlice({
       state.isCapturingVideo = action.payload;
       if (action.payload) {
         state.videoStreamVersion += 1;
+      } else {
+        state.videoMomentStatus = null;
       }
+    },
+    setVideoMomentStatus: (
+      state,
+      action: PayloadAction<VideoMomentStatus | null>,
+    ) => {
+      state.videoMomentStatus = action.payload;
     },
   },
 });
@@ -76,5 +88,6 @@ export const {
   setIsReconnecting,
   setKeepAliveActive,
   setIsCapturingVideo,
+  setVideoMomentStatus,
 } = mediaControlSlice.actions;
 export default mediaControlSlice.reducer;

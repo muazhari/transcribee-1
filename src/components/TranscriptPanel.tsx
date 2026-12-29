@@ -59,6 +59,7 @@ export default function TranscriptPanel({
     keepAliveActive,
     isCapturingVideo,
     videoStreamVersion,
+    videoMomentStatus,
     streamError,
   } = useAppSelector((state) => state.mediaControl);
 
@@ -206,11 +207,22 @@ export default function TranscriptPanel({
         </WarningBanner>
       )}
 
+      {isCapturingVideo && videoMomentStatus?.method === "local-fallback" && (
+        <WarningBanner type="warning">
+          <strong>Video Moments Fallback:</strong>{" "}
+          {videoMomentStatus.model ?? "Decision API"} failed
+          {videoMomentStatus.fallbackReason
+            ? ` (${videoMomentStatus.fallbackReason})`
+            : ""}{" "}
+          — using local rule-based capture.
+        </WarningBanner>
+      )}
+
       {/* Live Video Preview Bar */}
       {isCapturingVideo && (
         <div className="px-4 sm:px-6 py-3 border-b border-white/10 bg-neutral-950/70 flex flex-col gap-2 shrink-0">
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <span className="inline-block w-2 h-2 rounded-full bg-red-500 animate-pulse" />
               <span className="text-[0.6875rem] font-bold uppercase tracking-wider text-red-300">
                 Live Video
@@ -218,6 +230,31 @@ export default function TranscriptPanel({
               <span className="px-1.5 py-0.5 rounded bg-neutral-800 border border-white/10 text-[0.625rem] font-semibold text-neutral-300">
                 {sourceLabel}
               </span>
+              {videoMomentStatus && (
+                <span
+                  data-testid="video-moment-method-badge"
+                  title={
+                    videoMomentStatus.method === "decision-api"
+                      ? `Video moments evaluated with ${videoMomentStatus.model ?? "Decision API"}`
+                      : videoMomentStatus.method === "local-fallback"
+                        ? `${videoMomentStatus.model ?? "Decision API"} failed${videoMomentStatus.fallbackReason ? `: ${videoMomentStatus.fallbackReason}` : ""} — fell back to local rule-based detection`
+                        : "Video moments evaluated locally (no Google API key configured)"
+                  }
+                  className={`px-1.5 py-0.5 rounded border text-[0.625rem] font-semibold whitespace-nowrap ${
+                    videoMomentStatus.method === "decision-api"
+                      ? "bg-violet-950/60 border-violet-500/40 text-violet-200"
+                      : videoMomentStatus.method === "local-fallback"
+                        ? "bg-orange-950/60 border-orange-500/40 text-orange-200"
+                        : "bg-neutral-800 border-white/10 text-neutral-300"
+                  }`}
+                >
+                  {videoMomentStatus.method === "decision-api"
+                    ? `✨ ${videoMomentStatus.model ?? "Decision AI"}`
+                    : videoMomentStatus.method === "local-fallback"
+                      ? "⚠️ Local Fallback"
+                      : "⚡ Local Rules"}
+                </span>
+              )}
             </div>
             <div className="flex items-center gap-2 flex-wrap">
               <button

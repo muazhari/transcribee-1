@@ -1,0 +1,624 @@
+{
+  "generatedAt": "2026-12-29T07:24:26.963Z",
+  "dataset": {
+    "totalFrames": 40,
+    "importantFrames": 11,
+    "noiseFrames": 29,
+    "scenarios": [
+      "A_slides_presentation",
+      "B_live_coding",
+      "C_call_and_whiteboard"
+    ]
+  },
+  "results": [
+    {
+      "name": "rule-legacy",
+      "label": "Legacy Rule-Based (16x9 Luma + 30s Heartbeat)",
+      "modelFootprintMb": 0,
+      "tp": 5,
+      "fp": 12,
+      "tn": 17,
+      "fn": 6,
+      "precision": 0.29411764705882354,
+      "recall": 0.45454545454545453,
+      "f1": 0.35714285714285715,
+      "fpr": 0.41379310344827586,
+      "capturedCount": 17,
+      "geminiChatTokensUsed": 4386,
+      "apiInputTokensUsed": 0,
+      "apiCostUsd": 0,
+      "meanLatencyMs": 0.054239999999958856,
+      "p95LatencyMs": 0.2015000000001237,
+      "totalLatencyMs": 2.169599999998354,
+      "aiCalls": 0,
+      "aiCallRate": 0,
+      "fpByCategory": {
+        "noise_notification": 2,
+        "noise_transition": 1,
+        "noise_static": 2,
+        "noise_desktop_flash": 1,
+        "noise_cursor": 1,
+        "noise_revisited_duplicate": 1,
+        "noise_blank_loading": 2,
+        "noise_talking_head": 2
+      },
+      "fnByCategory": {
+        "important_slide": 2,
+        "important_small_edit": 1,
+        "important_code_or_ui": 1,
+        "important_color_change": 1,
+        "important_whiteboard": 1
+      },
+      "byScenario": {
+        "A_slides_presentation": {
+          "tp": 1,
+          "fp": 8,
+          "tn": 12,
+          "fn": 3,
+          "aiCalls": 0
+        },
+        "B_live_coding": {
+          "tp": 2,
+          "fp": 2,
+          "tn": 2,
+          "fn": 2,
+          "aiCalls": 0
+        },
+        "C_call_and_whiteboard": {
+          "tp": 2,
+          "fp": 2,
+          "tn": 3,
+          "fn": 1,
+          "aiCalls": 0
+        }
+      },
+      "missedFrames": [
+        "A07 (important_slide: min_interval (3000ms < 4000ms))",
+        "A19 (important_small_edit: min_interval (3000ms < 4000ms))",
+        "A21 (important_slide: min_interval (3000ms < 4000ms))",
+        "B03 (important_code_or_ui: skip (diff=3.6))",
+        "B05 (important_color_change: skip (diff=3.5))",
+        "C08 (important_whiteboard: skip (diff=0.0))"
+      ],
+      "falsePositiveFrames": [
+        "A04 (noise_notification: luma_diff=19.0)",
+        "A06 (noise_transition: luma_diff=37.7)",
+        "A08 (noise_static: luma_diff=35.7)",
+        "A18 (noise_static: heartbeat_30s (30000ms))",
+        "A20 (noise_desktop_flash: luma_diff=124.1)",
+        "A22 (noise_cursor: luma_diff=109.6)",
+        "A23 (noise_revisited_duplicate: luma_diff=31.5)",
+        "A24 (noise_blank_loading: luma_diff=190.5)",
+        "B06 (noise_blank_loading: luma_diff=218.2)",
+        "B08 (noise_notification: luma_diff=18.5)",
+        "C01 (noise_talking_head: luma_diff=255.0)",
+        "C05 (noise_talking_head: luma_diff=188.7)"
+      ]
+    },
+    {
+      "name": "current-local-only",
+      "label": "Current Prod (Local Fallback — Sharpness + Corner Tile + History)",
+      "modelFootprintMb": 0,
+      "tp": 11,
+      "fp": 2,
+      "tn": 27,
+      "fn": 0,
+      "precision": 0.8461538461538461,
+      "recall": 1,
+      "f1": 0.9166666666666666,
+      "fpr": 0.06896551724137931,
+      "capturedCount": 13,
+      "geminiChatTokensUsed": 3354,
+      "apiInputTokensUsed": 0,
+      "apiCostUsd": 0,
+      "meanLatencyMs": 0.29552249999998137,
+      "p95LatencyMs": 0.77800000000002,
+      "totalLatencyMs": 11.820899999999256,
+      "aiCalls": 0,
+      "aiCallRate": 0,
+      "fpByCategory": {
+        "noise_notification": 2
+      },
+      "fnByCategory": {},
+      "byScenario": {
+        "A_slides_presentation": {
+          "tp": 4,
+          "fp": 1,
+          "tn": 19,
+          "fn": 0,
+          "aiCalls": 0
+        },
+        "B_live_coding": {
+          "tp": 4,
+          "fp": 1,
+          "tn": 3,
+          "fn": 0,
+          "aiCalls": 0
+        },
+        "C_call_and_whiteboard": {
+          "tp": 3,
+          "fp": 0,
+          "tn": 5,
+          "fn": 0,
+          "aiCalls": 0
+        }
+      },
+      "missedFrames": [],
+      "falsePositiveFrames": [
+        "A04 (noise_notification: local:novel_change (minDiff=45.0, edge=0.252, sharp=0.73))",
+        "B08 (noise_notification: local:novel_change (minDiff=43.8, edge=0.141, sharp=0.47))"
+      ]
+    },
+    {
+      "name": "rule-improved",
+      "label": "Weighted Rule-Based (Tile RGB + Edge>=0.045 + dHash)",
+      "modelFootprintMb": 0,
+      "tp": 6,
+      "fp": 3,
+      "tn": 26,
+      "fn": 5,
+      "precision": 0.6666666666666666,
+      "recall": 0.5454545454545454,
+      "f1": 0.6,
+      "fpr": 0.10344827586206896,
+      "capturedCount": 9,
+      "geminiChatTokensUsed": 2322,
+      "apiInputTokensUsed": 0,
+      "apiCostUsd": 0,
+      "meanLatencyMs": 0.3777349999999956,
+      "p95LatencyMs": 1.012699999999768,
+      "totalLatencyMs": 15.109399999999823,
+      "aiCalls": 0,
+      "aiCallRate": 0,
+      "fpByCategory": {
+        "noise_desktop_flash": 1,
+        "noise_cursor": 1,
+        "noise_talking_head": 1
+      },
+      "fnByCategory": {
+        "important_small_edit": 1,
+        "important_slide": 1,
+        "important_code_or_ui": 1,
+        "important_color_change": 1,
+        "important_whiteboard": 1
+      },
+      "byScenario": {
+        "A_slides_presentation": {
+          "tp": 2,
+          "fp": 2,
+          "tn": 18,
+          "fn": 2,
+          "aiCalls": 0
+        },
+        "B_live_coding": {
+          "tp": 2,
+          "fp": 0,
+          "tn": 4,
+          "fn": 2,
+          "aiCalls": 0
+        },
+        "C_call_and_whiteboard": {
+          "tp": 2,
+          "fp": 1,
+          "tn": 4,
+          "fn": 1,
+          "aiCalls": 0
+        }
+      },
+      "missedFrames": [
+        "A19 (important_small_edit: dhash_duplicate (dist=2))",
+        "A21 (important_slide: min_interval)",
+        "B03 (important_code_or_ui: dhash_duplicate (dist=2))",
+        "B05 (important_color_change: dhash_duplicate (dist=2))",
+        "C06 (important_whiteboard: dhash_duplicate (dist=4))"
+      ],
+      "falsePositiveFrames": [
+        "A20 (noise_desktop_flash: tileDiff=208.1, edge=0.050, dHash=46)",
+        "A22 (noise_cursor: tileDiff=200.9, edge=0.248, dHash=15)",
+        "C01 (noise_talking_head: tileDiff=255.0, edge=0.160, dHash=64)"
+      ]
+    },
+    {
+      "name": "ai-clip-embed",
+      "label": "Embedded AI (CLIP Vision Embeddings Only)",
+      "modelFootprintMb": 88,
+      "tp": 7,
+      "fp": 5,
+      "tn": 24,
+      "fn": 4,
+      "precision": 0.5833333333333334,
+      "recall": 0.6363636363636364,
+      "f1": 0.6086956521739131,
+      "fpr": 0.1724137931034483,
+      "capturedCount": 12,
+      "geminiChatTokensUsed": 3096,
+      "apiInputTokensUsed": 0,
+      "apiCostUsd": 0,
+      "meanLatencyMs": 306.53192250000006,
+      "p95LatencyMs": 491.0607,
+      "totalLatencyMs": 12261.276900000003,
+      "aiCalls": 35,
+      "aiCallRate": 0.875,
+      "fpByCategory": {
+        "noise_transition": 1,
+        "noise_static": 1,
+        "noise_blank_loading": 2,
+        "noise_talking_head": 1
+      },
+      "fnByCategory": {
+        "important_slide": 1,
+        "important_code_or_ui": 1,
+        "important_color_change": 1,
+        "important_whiteboard": 1
+      },
+      "byScenario": {
+        "A_slides_presentation": {
+          "tp": 3,
+          "fp": 3,
+          "tn": 17,
+          "fn": 1,
+          "aiCalls": 20
+        },
+        "B_live_coding": {
+          "tp": 2,
+          "fp": 1,
+          "tn": 3,
+          "fn": 2,
+          "aiCalls": 7
+        },
+        "C_call_and_whiteboard": {
+          "tp": 2,
+          "fp": 1,
+          "tn": 4,
+          "fn": 1,
+          "aiCalls": 8
+        }
+      },
+      "missedFrames": [
+        "A07 (important_slide: min_interval)",
+        "B03 (important_code_or_ui: dup_embed (maxSim=0.932))",
+        "B05 (important_color_change: dup_embed (maxSim=0.928))",
+        "C08 (important_whiteboard: dup_embed (maxSim=0.942))"
+      ],
+      "falsePositiveFrames": [
+        "A06 (noise_transition: novel_embed (maxSim=0.474))",
+        "A08 (noise_static: novel_embed (maxSim=0.563))",
+        "A24 (noise_blank_loading: novel_embed (maxSim=0.665))",
+        "B06 (noise_blank_loading: novel_embed (maxSim=0.503))",
+        "C01 (noise_talking_head: novel_embed (maxSim=-1.000))"
+      ]
+    },
+    {
+      "name": "ai-clip-zeroshot",
+      "label": "Embedded AI (CLIP Vision + Zero-Shot Filter)",
+      "modelFootprintMb": 151,
+      "tp": 8,
+      "fp": 3,
+      "tn": 26,
+      "fn": 3,
+      "precision": 0.7272727272727273,
+      "recall": 0.7272727272727273,
+      "f1": 0.7272727272727273,
+      "fpr": 0.10344827586206896,
+      "capturedCount": 11,
+      "geminiChatTokensUsed": 2838,
+      "apiInputTokensUsed": 0,
+      "apiCostUsd": 0,
+      "meanLatencyMs": 306.53192250000006,
+      "p95LatencyMs": 491.0607,
+      "totalLatencyMs": 12261.276900000003,
+      "aiCalls": 35,
+      "aiCallRate": 0.875,
+      "fpByCategory": {
+        "noise_transition": 1,
+        "noise_static": 1,
+        "noise_notification": 1
+      },
+      "fnByCategory": {
+        "important_slide": 1,
+        "important_color_change": 1,
+        "important_whiteboard": 1
+      },
+      "byScenario": {
+        "A_slides_presentation": {
+          "tp": 3,
+          "fp": 2,
+          "tn": 18,
+          "fn": 1,
+          "aiCalls": 20
+        },
+        "B_live_coding": {
+          "tp": 3,
+          "fp": 1,
+          "tn": 3,
+          "fn": 1,
+          "aiCalls": 7
+        },
+        "C_call_and_whiteboard": {
+          "tp": 2,
+          "fp": 0,
+          "tn": 5,
+          "fn": 1,
+          "aiCalls": 8
+        }
+      },
+      "missedFrames": [
+        "A07 (important_slide: min_interval)",
+        "B05 (important_color_change: dup_embed (maxSim=0.970))",
+        "C08 (important_whiteboard: dup_embed (maxSim=0.942))"
+      ],
+      "falsePositiveFrames": [
+        "A06 (noise_transition: important+novel (margin=+0.006, maxSim=0.474))",
+        "A08 (noise_static: important+novel (margin=+0.054, maxSim=0.563))",
+        "B08 (noise_notification: important+novel (margin=+0.038, maxSim=0.934))"
+      ]
+    },
+    {
+      "name": "hybrid-rule-clip",
+      "label": "Hybrid (Weighted Gate + Embedded CLIP + Cue)",
+      "modelFootprintMb": 151,
+      "tp": 9,
+      "fp": 3,
+      "tn": 26,
+      "fn": 2,
+      "precision": 0.75,
+      "recall": 0.8181818181818182,
+      "f1": 0.7826086956521738,
+      "fpr": 0.10344827586206896,
+      "capturedCount": 12,
+      "geminiChatTokensUsed": 3096,
+      "apiInputTokensUsed": 0,
+      "apiCostUsd": 0,
+      "meanLatencyMs": 154.16252499999953,
+      "p95LatencyMs": 437.5096999999987,
+      "totalLatencyMs": 6166.500999999981,
+      "aiCalls": 17,
+      "aiCallRate": 0.425,
+      "fpByCategory": {
+        "noise_transition": 1,
+        "noise_static": 1,
+        "noise_notification": 1
+      },
+      "fnByCategory": {
+        "important_slide": 1,
+        "important_whiteboard": 1
+      },
+      "byScenario": {
+        "A_slides_presentation": {
+          "tp": 3,
+          "fp": 2,
+          "tn": 18,
+          "fn": 1,
+          "aiCalls": 7
+        },
+        "B_live_coding": {
+          "tp": 4,
+          "fp": 1,
+          "tn": 3,
+          "fn": 0,
+          "aiCalls": 5
+        },
+        "C_call_and_whiteboard": {
+          "tp": 2,
+          "fp": 0,
+          "tn": 5,
+          "fn": 1,
+          "aiCalls": 5
+        }
+      },
+      "missedFrames": [
+        "A07 (important_slide: gate:min_interval)",
+        "C08 (important_whiteboard: gate:static_or_corner (tileDiff=3.2))"
+      ],
+      "falsePositiveFrames": [
+        "A06 (noise_transition: ai:capture (margin=+0.006, sim=0.474))",
+        "A08 (noise_static: ai:capture (margin=+0.054, sim=0.563))",
+        "B08 (noise_notification: ai:capture (margin=+0.038, sim=0.934))"
+      ]
+    },
+    {
+      "name": "gemini-decision-2",
+      "label": "Cloud AI Only (Gemini Decision 2, Slide Prompt)",
+      "modelFootprintMb": 0,
+      "tp": 11,
+      "fp": 0,
+      "tn": 29,
+      "fn": 0,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "fpr": 0,
+      "capturedCount": 11,
+      "geminiChatTokensUsed": 2838,
+      "apiInputTokensUsed": 37299,
+      "apiCostUsd": 0.0037299,
+      "meanLatencyMs": 588.9583450000002,
+      "p95LatencyMs": 974.751400000001,
+      "totalLatencyMs": 23558.333800000008,
+      "aiCalls": 36,
+      "aiCallRate": 0.9,
+      "fpByCategory": {},
+      "fnByCategory": {},
+      "byScenario": {
+        "A_slides_presentation": {
+          "tp": 4,
+          "fp": 0,
+          "tn": 20,
+          "fn": 0,
+          "aiCalls": 21
+        },
+        "B_live_coding": {
+          "tp": 4,
+          "fp": 0,
+          "tn": 4,
+          "fn": 0,
+          "aiCalls": 7
+        },
+        "C_call_and_whiteboard": {
+          "tp": 3,
+          "fp": 0,
+          "tn": 5,
+          "fn": 0,
+          "aiCalls": 8
+        }
+      },
+      "missedFrames": [],
+      "falsePositiveFrames": []
+    },
+    {
+      "name": "hybrid-rule-d2",
+      "label": "Hybrid (Weighted Gate + Decision 2, Slide Prompt)",
+      "modelFootprintMb": 0,
+      "tp": 11,
+      "fp": 0,
+      "tn": 29,
+      "fn": 0,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "fpr": 0,
+      "capturedCount": 11,
+      "geminiChatTokensUsed": 2838,
+      "apiInputTokensUsed": 17119,
+      "apiCostUsd": 0.0017119,
+      "meanLatencyMs": 272.4927625000002,
+      "p95LatencyMs": 756.9210000000021,
+      "totalLatencyMs": 10899.710500000008,
+      "aiCalls": 18,
+      "aiCallRate": 0.45,
+      "fpByCategory": {},
+      "fnByCategory": {},
+      "byScenario": {
+        "A_slides_presentation": {
+          "tp": 4,
+          "fp": 0,
+          "tn": 20,
+          "fn": 0,
+          "aiCalls": 7
+        },
+        "B_live_coding": {
+          "tp": 4,
+          "fp": 0,
+          "tn": 4,
+          "fn": 0,
+          "aiCalls": 5
+        },
+        "C_call_and_whiteboard": {
+          "tp": 3,
+          "fp": 0,
+          "tn": 5,
+          "fn": 0,
+          "aiCalls": 6
+        }
+      },
+      "missedFrames": [],
+      "falsePositiveFrames": []
+    },
+    {
+      "name": "current-prod-d2",
+      "label": "Current Prod (gemini-decision-2 + Uniform Gate + Checked Cache)",
+      "modelFootprintMb": 0,
+      "tp": 11,
+      "fp": 1,
+      "tn": 28,
+      "fn": 0,
+      "precision": 0.9166666666666666,
+      "recall": 1,
+      "f1": 0.9565217391304348,
+      "fpr": 0.034482758620689655,
+      "capturedCount": 12,
+      "geminiChatTokensUsed": 3096,
+      "apiInputTokensUsed": 24076,
+      "apiCostUsd": 0.0024076,
+      "meanLatencyMs": 362.3562975000001,
+      "p95LatencyMs": 818.9988999999914,
+      "totalLatencyMs": 14494.251900000003,
+      "aiCalls": 22,
+      "aiCallRate": 0.55,
+      "fpByCategory": {
+        "noise_talking_head": 1
+      },
+      "fnByCategory": {},
+      "byScenario": {
+        "A_slides_presentation": {
+          "tp": 4,
+          "fp": 0,
+          "tn": 20,
+          "fn": 0,
+          "aiCalls": 9
+        },
+        "B_live_coding": {
+          "tp": 4,
+          "fp": 0,
+          "tn": 4,
+          "fn": 0,
+          "aiCalls": 6
+        },
+        "C_call_and_whiteboard": {
+          "tp": 3,
+          "fp": 1,
+          "tn": 4,
+          "fn": 0,
+          "aiCalls": 7
+        }
+      },
+      "missedFrames": [],
+      "falsePositiveFrames": [
+        "C01 (noise_talking_head: prod:imp=0.96, new=0.99)"
+      ]
+    },
+    {
+      "name": "current-prod-d1",
+      "label": "Current Prod (gemini-decision-1 + Uniform Gate + Checked Cache)",
+      "modelFootprintMb": 0,
+      "tp": 11,
+      "fp": 1,
+      "tn": 28,
+      "fn": 0,
+      "precision": 0.9166666666666666,
+      "recall": 1,
+      "f1": 0.9565217391304348,
+      "fpr": 0.034482758620689655,
+      "capturedCount": 12,
+      "geminiChatTokensUsed": 3096,
+      "apiInputTokensUsed": 24604,
+      "apiCostUsd": 0.0024604,
+      "meanLatencyMs": 483.01540000000057,
+      "p95LatencyMs": 1155.9519,
+      "totalLatencyMs": 19320.616000000024,
+      "aiCalls": 22,
+      "aiCallRate": 0.55,
+      "fpByCategory": {
+        "noise_talking_head": 1
+      },
+      "fnByCategory": {},
+      "byScenario": {
+        "A_slides_presentation": {
+          "tp": 4,
+          "fp": 0,
+          "tn": 20,
+          "fn": 0,
+          "aiCalls": 9
+        },
+        "B_live_coding": {
+          "tp": 4,
+          "fp": 0,
+          "tn": 4,
+          "fn": 0,
+          "aiCalls": 6
+        },
+        "C_call_and_whiteboard": {
+          "tp": 3,
+          "fp": 1,
+          "tn": 4,
+          "fn": 0,
+          "aiCalls": 7
+        }
+      },
+      "missedFrames": [],
+      "falsePositiveFrames": [
+        "C01 (noise_talking_head: prod:imp=0.72, new=0.90)"
+      ]
+    }
+  ]
+}

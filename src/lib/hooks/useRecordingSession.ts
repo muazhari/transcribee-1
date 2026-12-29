@@ -15,6 +15,7 @@ import {
   setIsReconnecting,
   setKeepAliveActive,
   setIsCapturingVideo,
+  setVideoMomentStatus,
 } from "../store/slices/mediaControlSlice";
 import {
   addSessionVideoFrame,
@@ -133,6 +134,9 @@ export function useRecordingSession(openSettings: () => void) {
         onFrameCaptured: (frame) => {
           dispatch(addSessionVideoFrame(frame));
           dispatch(setSessionHasVideo(true));
+        },
+        onMomentStatusChange: (status) => {
+          dispatch(setVideoMomentStatus(status));
         },
         onVideoEnded: () => {
           dispatch(

@@ -21,7 +21,9 @@ import { SonioxStreamClient } from "../src/lib/services/soniox";
 import {
   compileVideoSegments,
   computeEdgeDensity,
+  computeFrameQuality,
   computeTileRgbDiff,
+  evaluateLocalVideoMoment,
   findNearestFrame,
   getMaxContextFrames,
   getTargetVideoBitrate,
@@ -531,6 +533,228 @@ describe("videoCapture helpers", () => {
       }
     }
     assert.equal(computeTileRgbDiff(base, topRightEdit), 80);
+
+    // Optional right-corner downweighting (screen mode local-only) dampens PiP and toast corners
+    assert.equal(
+      computeTileRgbDiff(base, bottomRightEdit, w, h, 6, 3, {
+        downweightRightCorners: true,
+      }),
+      25,
+    );
+    assert.equal(
+      computeTileRgbDiff(base, topRightEdit, w, h, 6, 3, {
+        downweightRightCorners: true,
+      }),
+      20,
+    );
+    // Center tile remains full weight
+    assert.equal(
+      computeTileRgbDiff(base, centerEdit, w, h, 6, 3, {
+        downweightRightCorners: true,
+      }),
+      100,
+    );
+  });
+
+  test("computeFrameQuality distinguishes blank, soft-blurred, and crisp frames", () => {
+    const w = 96;
+    const h = 54;
+    const blank = new Uint8ClampedArray(w * h * 4);
+    blank.fill(240);
+    assert.deepEqual(computeFrameQuality(blank, w, h), {
+      edgeDensity: 0,
+      sharpnessRatio: 0,
+    });
+
+    // Gentle gradient has soft edges (g >= 12) but almost no strong edges (g >= 60) -> low sharpnessRatio
+    const blurred = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const v = Math.min(255, Math.max(0, Math.round((x / w) * 255 * 3) % 255));
+        const idx = (y * w + x) * 4;
+        blurred[idx] = v;
+        blurred[idx + 1] = v;
+        blurred[idx + 2] = v;
+        blurred[idx + 3] = 255;
+      }
+    }
+    const blurredQuality = computeFrameQuality(blurred, w, h);
+    assert.ok(blurredQuality.sharpnessRatio < 0.24);
+
+    // High-contrast vertical stripes produce crisp strong edges
+    const crisp = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const v = Math.floor(x / 3) % 2 === 0 ? 0 : 255;
+        const idx = (y * w + x) * 4;
+        crisp[idx] = v;
+        crisp[idx + 1] = v;
+        crisp[idx + 2] = v;
+        crisp[idx + 3] = 255;
+      }
+    }
+    const crispQuality = computeFrameQuality(crisp, w, h);
+    assert.ok(crispQuality.edgeDensity > 0.3);
+    assert.ok(crispQuality.sharpnessRatio > 0.8);
+  });
+
+  test("evaluateLocalVideoMoment handles quality, corner weighting, history dedup, color edits, and cue edge delta", () => {
+    const makeGrid = (fill = 100) => {
+      const g = new Uint8ClampedArray(48 * 27 * 4);
+      for (let i = 0; i < 48 * 27; i++) {
+        g[i * 4] = fill;
+        g[i * 4 + 1] = fill;
+        g[i * 4 + 2] = fill;
+        g[i * 4 + 3] = 255;
+      }
+      return g;
+    };
+    const paintTile = (
+      grid: Uint8ClampedArray,
+      row: number,
+      col: number,
+      r: number,
+      g: number,
+      b: number,
+    ) => {
+      const copy = new Uint8ClampedArray(grid);
+      for (let y = row * 9; y < (row + 1) * 9; y++) {
+        for (let x = col * 8; x < (col + 1) * 8; x++) {
+          const idx = (y * 48 + x) * 4;
+          copy[idx] = r;
+          copy[idx + 1] = g;
+          copy[idx + 2] = b;
+        }
+      }
+      return copy;
+    };
+
+    const crisp = { edgeDensity: 0.2, sharpnessRatio: 0.75 };
+    const base = makeGrid(100);
+
+    // Blank and blurry rejections
+    assert.equal(
+      evaluateLocalVideoMoment({
+        currentGrid: base,
+        quality: { edgeDensity: 0.005, sharpnessRatio: 0.9 },
+        source: "screen",
+        hasCue: false,
+        recentCaptured: [],
+        lastCheckedGrid: null,
+      }).reason,
+      "low_edge",
+    );
+    assert.equal(
+      evaluateLocalVideoMoment({
+        currentGrid: base,
+        quality: { edgeDensity: 0.1, sharpnessRatio: 0.15 },
+        source: "screen",
+        hasCue: false,
+        recentCaptured: [],
+        lastCheckedGrid: null,
+      }).reason,
+      "low_sharpness",
+    );
+
+    // Initial crisp frame captured
+    assert.equal(
+      evaluateLocalVideoMoment({
+        currentGrid: base,
+        quality: crisp,
+        source: "screen",
+        hasCue: false,
+        recentCaptured: [],
+        lastCheckedGrid: null,
+      }).shouldCapture,
+      true,
+    );
+
+    // Small corner change (diff=40 -> weighted 10 < 16) suppressed on screen, captured on camera
+    const cornerChange = paintTile(base, 2, 5, 140, 100, 100);
+    assert.equal(
+      evaluateLocalVideoMoment({
+        currentGrid: cornerChange,
+        quality: crisp,
+        source: "screen",
+        hasCue: false,
+        recentCaptured: [{ grid: base, edgeDensity: crisp.edgeDensity }],
+        lastCheckedGrid: base,
+        lastCheckedEdgeDensity: crisp.edgeDensity,
+      }).shouldCapture,
+      false,
+    );
+    assert.equal(
+      evaluateLocalVideoMoment({
+        currentGrid: cornerChange,
+        quality: crisp,
+        source: "camera",
+        hasCue: false,
+        recentCaptured: [{ grid: base, edgeDensity: crisp.edgeDensity }],
+        lastCheckedGrid: base,
+        lastCheckedEdgeDensity: crisp.edgeDensity,
+      }).shouldCapture,
+      true,
+    );
+
+    // Color-only change in main area captured
+    const colorEdit = paintTile(base, 1, 2, 140, 100, 100);
+    assert.equal(
+      evaluateLocalVideoMoment({
+        currentGrid: colorEdit,
+        quality: crisp,
+        source: "screen",
+        hasCue: false,
+        recentCaptured: [{ grid: base, edgeDensity: crisp.edgeDensity }],
+        lastCheckedGrid: base,
+        lastCheckedEdgeDensity: crisp.edgeDensity,
+      }).shouldCapture,
+      true,
+    );
+
+    // Revisited duplicate in history rejected
+    const slide2 = makeGrid(200);
+    assert.equal(
+      evaluateLocalVideoMoment({
+        currentGrid: base,
+        quality: crisp,
+        source: "screen",
+        hasCue: false,
+        recentCaptured: [
+          { grid: base, edgeDensity: crisp.edgeDensity },
+          { grid: slide2, edgeDensity: crisp.edgeDensity },
+        ],
+        lastCheckedGrid: slide2,
+        lastCheckedEdgeDensity: crisp.edgeDensity,
+      }).reason,
+      "duplicate_or_static",
+    );
+
+    // Subtle edit (tileDiff=3 < 6) still captured when transcript cue accompanies edge density jump >= 0.025
+    const subtleEdit = paintTile(base, 1, 2, 103, 100, 100);
+    assert.equal(
+      evaluateLocalVideoMoment({
+        currentGrid: subtleEdit,
+        quality: { edgeDensity: 0.24, sharpnessRatio: 0.75 },
+        source: "screen",
+        hasCue: true,
+        recentCaptured: [{ grid: base, edgeDensity: 0.2 }],
+        lastCheckedGrid: base,
+        lastCheckedEdgeDensity: 0.2,
+      }).shouldCapture,
+      true,
+    );
+    assert.equal(
+      evaluateLocalVideoMoment({
+        currentGrid: subtleEdit,
+        quality: { edgeDensity: 0.24, sharpnessRatio: 0.75 },
+        source: "screen",
+        hasCue: false,
+        recentCaptured: [{ grid: base, edgeDensity: 0.2 }],
+        lastCheckedGrid: base,
+        lastCheckedEdgeDensity: 0.2,
+      }).shouldCapture,
+      false,
+    );
   });
 
   test("computeEdgeDensity distinguishes blank frames from textured content", () => {
