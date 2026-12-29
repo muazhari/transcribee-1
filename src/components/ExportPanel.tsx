@@ -276,7 +276,7 @@ export default function ExportPanel() {
         </section>
 
         {/* Audio Card */}
-        <section className="p-5 rounded-2xl bg-neutral-950/80 border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-lg">
+        <section className="p-5 rounded-2xl bg-neutral-950/80 border border-white/10 flex flex-col gap-4 shadow-lg">
           <div className="min-w-0">
             <h3 className="text-sm font-bold text-white flex items-center gap-2">
               <span>🔊</span>
@@ -288,17 +288,19 @@ export default function ExportPanel() {
                 : "No audio recorded for this session yet."}
             </p>
           </div>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            className="!rounded-xl shrink-0"
-            disabled={exportingAudio}
-            onClick={handleExportAudio}
-          >
-            <span>📥</span>
-            <span>{exportingAudio ? "Compiling..." : "Audio (.wav)"}</span>
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              className="!rounded-xl"
+              disabled={exportingAudio}
+              onClick={handleExportAudio}
+            >
+              <span>📥</span>
+              <span>{exportingAudio ? "Compiling..." : "Audio (.wav)"}</span>
+            </Button>
+          </div>
         </section>
 
         {/* Transcript Card */}

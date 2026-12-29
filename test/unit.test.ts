@@ -30,6 +30,9 @@ import {
   buildSegmentSubtitleCues,
   buildStitchedSubtitleCues,
   embedSubtitlesInWebm,
+  extractFirstVideoKeyframe,
+  hasTimelineGaps,
+  inspectWebmVideoTrack,
   stitchWebmSegments,
 } from "../src/lib/utils/webmSubtitles";
 import { VideoChunk, VideoFrame } from "../src/lib/services/db";
@@ -796,16 +799,16 @@ describe("webmSubtitles", () => {
     return concat(ebml, seg);
   };
 
-  test("stitchWebmSegments passes through single segment and falls back cleanly on non-WebM bytes", () => {
+  test("stitchWebmSegments passes through contiguous single segment and falls back cleanly on non-WebM bytes", () => {
     const single = buildMinimalWebm(false);
     const oneRes = stitchWebmSegments([
-      { bytes: single, startTimestamp: 2000, endTimestamp: 5000 },
+      { bytes: single, startTimestamp: 0, endTimestamp: 3000 },
     ]);
     assert.strictEqual(oneRes.bytes, single);
     assert.deepEqual(oneRes.timelineMap, [
       {
-        sourceStartMs: 2000,
-        sourceEndMs: 5000,
+        sourceStartMs: 0,
+        sourceEndMs: 3000,
         stitchedStartMs: 0,
         stitchedEndMs: 3000,
       },
@@ -821,11 +824,24 @@ describe("webmSubtitles", () => {
       Array.from(fallback.bytes),
       [0x1a, 0x45, 0xdf, 0xa3, 1, 2, 0x1a, 0x45, 0xdf, 0xa3, 3, 4],
     );
-    assert.equal(fallback.timelineMap[1].stitchedStartMs, 1000);
-    assert.equal(fallback.timelineMap[1].stitchedEndMs, 3000);
+    assert.equal(fallback.timelineMap[1].stitchedStartMs, 4000);
+    assert.equal(fallback.timelineMap[1].stitchedEndMs, 6000);
   });
 
-  test("stitchWebmSegments merges clusters monotonically, writes Duration, and remaps swapped track numbers", () => {
+  test("stitchWebmSegments preserves gaps, matches transcript duration, fills gap keyframes, and remaps swapped tracks", () => {
+    const readDurationFloat64 = (bytes: Uint8Array): number | null => {
+      for (let i = 0; i < bytes.byteLength - 11; i++) {
+        if (bytes[i] === 0x44 && bytes[i + 1] === 0x89 && bytes[i + 2] === 0x88) {
+          return new DataView(
+            bytes.buffer,
+            bytes.byteOffset + i + 3,
+            8,
+          ).getFloat64(0, false);
+        }
+      }
+      return null;
+    };
+
     const part1 = buildCustomWebm({
       tracks: [
         { num: 1, uid: 0x11, type: 1, codec: "V_VP8" },
@@ -859,27 +875,48 @@ describe("webmSubtitles", () => {
       unknownSizes: true,
     });
 
-    const stitched = stitchWebmSegments([
-      { bytes: part1, startTimestamp: 0, endTimestamp: 600 },
-      { bytes: part2, startTimestamp: 5000, endTimestamp: 5500 },
-    ]);
+    const gapFrame = Uint8Array.of(0xca, 0xfe, 0xba, 0xbe);
+    const stitched = stitchWebmSegments(
+      [
+        { bytes: part1, startTimestamp: 1000, endTimestamp: 1600 },
+        { bytes: part2, startTimestamp: 5000, endTimestamp: 5500 },
+      ],
+      {
+        targetDurationMs: 8000,
+        gapVideoKeyframe: gapFrame,
+        gapKeyframeIntervalMs: 1000,
+      },
+    );
 
     assert.equal(stitched.bytes[0], 0x1a);
     assert.equal(stitched.bytes[1], 0x45);
     assert.equal(stitched.bytes[2], 0xdf);
     assert.equal(stitched.bytes[3], 0xa3);
-    // Duration element ID 0x44 0x89 present in Info
-    const hasDurationId = stitched.bytes.some(
-      (b, idx) => b === 0x44 && stitched.bytes[idx + 1] === 0x89,
-    );
-    assert.ok(hasDurationId);
+    // Duration matches transcript target duration (8000ms)
+    assert.equal(readDurationFloat64(stitched.bytes), 8000);
 
-    // Timeline map is contiguous: part1 = 500 + 33 = 533ms, part2 starts at 533ms
+    // Timeline map preserves leading (0..1000) and middle (1533..5000) gaps
     assert.equal(stitched.timelineMap.length, 2);
-    assert.equal(stitched.timelineMap[0].stitchedStartMs, 0);
-    assert.equal(stitched.timelineMap[0].stitchedEndMs, 533);
-    assert.equal(stitched.timelineMap[1].stitchedStartMs, 533);
-    assert.equal(stitched.timelineMap[1].stitchedEndMs, 533 + 233);
+    assert.equal(stitched.timelineMap[0].stitchedStartMs, 1000);
+    assert.equal(stitched.timelineMap[0].stitchedEndMs, 1533);
+    assert.equal(stitched.timelineMap[1].stitchedStartMs, 5000);
+    assert.equal(stitched.timelineMap[1].stitchedEndMs, 5233);
+
+    // Gap keyframes are inserted into leading, middle, and trailing gaps on video track 1 (0x81)
+    let gapHits = 0;
+    for (let i = 4; i < stitched.bytes.byteLength - 4; i++) {
+      if (
+        stitched.bytes[i - 4] === 0x81 &&
+        stitched.bytes[i - 1] === 0x80 &&
+        stitched.bytes[i] === 0xca &&
+        stitched.bytes[i + 1] === 0xfe &&
+        stitched.bytes[i + 2] === 0xba &&
+        stitched.bytes[i + 3] === 0xbe
+      ) {
+        gapHits++;
+      }
+    }
+    assert.ok(gapHits >= 6, `Expected gap keyframes in all gaps, got ${gapHits}`);
 
     // Verify swapped Part 2 video block (0xaa 0x02) was remapped to Track 1 (0x81)
     // and audio block (0xbb 0x02) was remapped to Track 2 (0x82)
@@ -894,32 +931,98 @@ describe("webmSubtitles", () => {
     assert.ok(a2Idx > 4);
     assert.equal(stitched.bytes[a2Idx - 4], 0x82);
 
-    // Verify Part 2 cluster timestamp was shifted to 533 (0x02 0x15)
+    // Verify Part 2 cluster timestamp was shifted to 5000 (0x13 0x88)
     const hasShiftedClusterTs = stitched.bytes.some(
       (b, i) =>
         b === 0xe7 &&
         stitched.bytes[i + 1] === 0x82 &&
-        stitched.bytes[i + 2] === 0x02 &&
-        stitched.bytes[i + 3] === 0x15,
+        stitched.bytes[i + 2] === 0x13 &&
+        stitched.bytes[i + 3] === 0x88,
     );
     assert.ok(hasShiftedClusterTs);
   });
 
-  test("buildStitchedSubtitleCues maps parts onto stitched timeline, skips gaps, clamps overlaps, and embeds cleanly", () => {
+  test("stitchWebmSegments fills leading and trailing gaps for a single video segment", () => {
+    const single = buildMinimalWebm(false);
+    const gapFrame = Uint8Array.of(0x11, 0x22, 0x33);
+    const stitched = stitchWebmSegments(
+      [{ bytes: single, startTimestamp: 2000, endTimestamp: 2500 }],
+      { targetDurationMs: 5000, gapVideoKeyframe: gapFrame },
+    );
+    assert.equal(stitched.timelineMap[0].stitchedStartMs, 2000);
+    assert.equal(stitched.timelineMap[0].stitchedEndMs, 2133);
+    let dur: number | null = null;
+    for (let i = 0; i < stitched.bytes.byteLength - 11; i++) {
+      if (
+        stitched.bytes[i] === 0x44 &&
+        stitched.bytes[i + 1] === 0x89 &&
+        stitched.bytes[i + 2] === 0x88
+      ) {
+        dur = new DataView(
+          stitched.bytes.buffer,
+          stitched.bytes.byteOffset + i + 3,
+          8,
+        ).getFloat64(0, false);
+        break;
+      }
+    }
+    assert.equal(dur, 5000);
+  });
+
+  test("inspectWebmVideoTrack, extractFirstVideoKeyframe, and hasTimelineGaps work on WebM bytes", () => {
+    const webm = buildMinimalWebm(false);
+    const info = inspectWebmVideoTrack(webm);
+    assert.deepEqual(info, { codecId: "V_VP8", width: 1280, height: 720 });
+    const kf = extractFirstVideoKeyframe(webm);
+    assert.deepEqual(kf, Uint8Array.of(0xde, 0xad));
+
+    assert.equal(
+      hasTimelineGaps([{ startTimestamp: 0, endTimestamp: 5000 }], 5000),
+      false,
+    );
+    assert.equal(
+      hasTimelineGaps([{ startTimestamp: 2000, endTimestamp: 5000 }], 5000),
+      true,
+    );
+    assert.equal(
+      hasTimelineGaps(
+        [
+          { startTimestamp: 0, endTimestamp: 2000 },
+          { startTimestamp: 4000, endTimestamp: 6000 },
+        ],
+        6000,
+      ),
+      true,
+    );
+    assert.equal(
+      hasTimelineGaps([{ startTimestamp: 0, endTimestamp: 2000 }], 5000),
+      true,
+    );
+  });
+
+  test("buildStitchedSubtitleCues keeps all transcripts including leading, middle, and trailing gaps at session timestamps", () => {
     const part1 = buildMinimalWebm(false);
     const part2 = buildMinimalWebm(false);
-    const stitched = stitchWebmSegments([
-      { bytes: part1, startTimestamp: 0, endTimestamp: 1000 },
-      { bytes: part2, startTimestamp: 10000, endTimestamp: 12000 },
-    ]);
+    const stitched = stitchWebmSegments(
+      [
+        { bytes: part1, startTimestamp: 2000, endTimestamp: 3000 },
+        { bytes: part2, startTimestamp: 10000, endTimestamp: 12000 },
+      ],
+      { targetDurationMs: 15000 },
+    );
 
-    const part2Start = stitched.timelineMap[1].stitchedStartMs;
     const cues = buildStitchedSubtitleCues(
       [
+        makeTranscript("lead", {
+          speakerId: "1",
+          startTimestamp: 200,
+          endTimestamp: 1200,
+          text: "Leading gap line",
+        }),
         makeTranscript("p1", {
           speakerId: "1",
-          startTimestamp: 100,
-          endTimestamp: 5000, // bleeds past part 1 end -> must be clamped to part2Start
+          startTimestamp: 2100,
+          endTimestamp: 2900,
           text: "Part one line",
         }),
         makeTranscript("gap", {
@@ -934,24 +1037,32 @@ describe("webmSubtitles", () => {
           endTimestamp: 10900,
           text: "Part two line",
         }),
+        makeTranscript("tail", {
+          speakerId: "1",
+          startTimestamp: 13000,
+          endTimestamp: 15000,
+          text: "Trailing gap line",
+        }),
       ],
       stitched.timelineMap,
     );
 
-    assert.equal(cues.length, 2);
-    assert.equal(cues[0].startMs, 100);
-    assert.equal(cues[0].endMs, part2Start);
-    assert.equal(cues[0].text, "Speaker 1: Part one line");
-    assert.equal(cues[1].startMs, part2Start + 100);
-    assert.equal(cues[1].endMs, part2Start + 900);
-    assert.equal(cues[1].text, "Speaker 2: Part two line");
+    assert.deepEqual(cues, [
+      { startMs: 200, endMs: 1200, text: "Speaker 1: Leading gap line" },
+      { startMs: 2100, endMs: 2900, text: "Speaker 1: Part one line" },
+      { startMs: 4000, endMs: 6000, text: "Speaker 2: Gap line" },
+      { startMs: 10100, endMs: 10900, text: "Speaker 2: Part two line" },
+      { startMs: 13000, endMs: 15000, text: "Speaker 1: Trailing gap line" },
+    ]);
 
     const muxed = embedSubtitlesInWebm(stitched.bytes, cues);
     const text = Buffer.from(muxed).toString("latin1");
     assert.ok(text.includes("D_WEBVTT/SUBTITLES"));
+    assert.ok(text.includes("Speaker 1: Leading gap line"));
     assert.ok(text.includes("Speaker 1: Part one line"));
+    assert.ok(text.includes("Speaker 2: Gap line"));
     assert.ok(text.includes("Speaker 2: Part two line"));
-    assert.ok(!text.includes("Gap line"));
+    assert.ok(text.includes("Speaker 1: Trailing gap line"));
   });
 });
 

@@ -17,6 +17,9 @@ const ID_TRACK_ENTRY = 0xae;
 const ID_TRACK_NUMBER = 0xd7;
 const ID_TRACK_UID = 0x73c5;
 const ID_TRACK_TYPE = 0x83;
+const ID_VIDEO = 0xe0;
+const ID_PIXEL_WIDTH = 0xb0;
+const ID_PIXEL_HEIGHT = 0xba;
 const ID_FLAG_ENABLED = 0xb9;
 const ID_FLAG_DEFAULT = 0x88;
 const ID_FLAG_LACING = 0x9c;
@@ -525,11 +528,30 @@ export interface StitchedWebmResult {
   timelineMap: StitchedTimelineEntry[];
 }
 
+export interface StitchWebmOptions {
+  /** Target minimum total duration in ms (e.g. transcript end timestamp). */
+  targetDurationMs?: number;
+  /** Optional valid single encoded video keyframe payload matching the video track codec. */
+  gapVideoKeyframe?: Uint8Array;
+  /** Interval in ms between repeated gap video keyframes (default 1000). */
+  gapKeyframeIntervalMs?: number;
+  /** Minimum gap length in ms before inserting gap keyframes (default 100). */
+  minGapFillMs?: number;
+}
+
+export interface WebmVideoTrackInfo {
+  codecId: string;
+  width: number;
+  height: number;
+}
+
 interface ParsedTrackEntry {
   trackNumber: number;
   trackUid: number;
   trackType: number;
   codecId: string;
+  pixelWidth?: number;
+  pixelHeight?: number;
   rawPayload: Uint8Array;
 }
 
@@ -559,6 +581,8 @@ function parseTrackEntries(tracksData: Uint8Array): ParsedTrackEntry[] {
       let trackUid = 0;
       let trackType = 0;
       let codecId = "";
+      let pixelWidth: number | undefined;
+      let pixelHeight: number | undefined;
       let innerPos = header.dataStart;
       while (innerPos < entryEnd) {
         const inner = readElementHeader(tracksData, innerPos, entryEnd);
@@ -572,6 +596,19 @@ function parseTrackEntries(tracksData: Uint8Array): ParsedTrackEntry[] {
           trackType = readUint(tracksData, inner.dataStart, innerEnd);
         } else if (inner.id === ID_CODEC_ID) {
           codecId = decodeAscii(tracksData.subarray(inner.dataStart, innerEnd));
+        } else if (inner.id === ID_VIDEO) {
+          let vidPos = inner.dataStart;
+          while (vidPos < innerEnd) {
+            const vidElem = readElementHeader(tracksData, vidPos, innerEnd);
+            if (!vidElem || vidElem.size === null) break;
+            const vidEnd = Math.min(innerEnd, vidElem.dataStart + vidElem.size);
+            if (vidElem.id === ID_PIXEL_WIDTH) {
+              pixelWidth = readUint(tracksData, vidElem.dataStart, vidEnd);
+            } else if (vidElem.id === ID_PIXEL_HEIGHT) {
+              pixelHeight = readUint(tracksData, vidElem.dataStart, vidEnd);
+            }
+            vidPos = vidEnd;
+          }
         }
         innerPos = innerEnd;
       }
@@ -580,6 +617,8 @@ function parseTrackEntries(tracksData: Uint8Array): ParsedTrackEntry[] {
         trackUid,
         trackType,
         codecId,
+        pixelWidth,
+        pixelHeight,
         rawPayload: tracksData.subarray(header.dataStart, entryEnd),
       });
     }
@@ -772,14 +811,178 @@ function parseWebmFile(input: WebmSegmentInput): ParsedWebmFile | null {
   };
 }
 
+export function inspectWebmVideoTrack(
+  webmBytes: Uint8Array<ArrayBuffer>,
+): WebmVideoTrackInfo | null {
+  const parsed = parseWebmFile({
+    bytes: webmBytes,
+    startTimestamp: 0,
+    endTimestamp: 0,
+  });
+  if (!parsed?.tracksData) return null;
+  const entries = parseTrackEntries(parsed.tracksData);
+  const video = entries.find((e) => e.trackType === 1);
+  if (!video || !video.codecId) return null;
+  return {
+    codecId: video.codecId,
+    width: video.pixelWidth && video.pixelWidth > 0 ? video.pixelWidth : 1280,
+    height:
+      video.pixelHeight && video.pixelHeight > 0 ? video.pixelHeight : 720,
+  };
+}
+
+export function extractFirstVideoKeyframe(
+  webmBytes: Uint8Array<ArrayBuffer>,
+): Uint8Array | null {
+  const parsed = parseWebmFile({
+    bytes: webmBytes,
+    startTimestamp: 0,
+    endTimestamp: 0,
+  });
+  if (!parsed?.tracksData) return null;
+  const video = parseTrackEntries(parsed.tracksData).find(
+    (e) => e.trackType === 1,
+  );
+  if (!video) return null;
+
+  for (const cluster of parsed.clusters) {
+    const data = cluster.rawData;
+    const end = data.byteLength;
+    let pos = 0;
+    while (pos < end) {
+      const header = readElementHeader(data, pos, end);
+      if (!header) break;
+      if (header.size === null) {
+        if (header.id === ID_BLOCK_GROUP) {
+          pos = findUnknownElementEnd(
+            data,
+            header.dataStart,
+            end,
+            (inner) =>
+              TOP_LEVEL_SEGMENT_IDS.has(inner.id) ||
+              inner.id === ID_CLUSTER_TIMESTAMP ||
+              inner.id === ID_SIMPLE_BLOCK ||
+              inner.id === ID_BLOCK_GROUP,
+          );
+          continue;
+        }
+        break;
+      }
+      const elemEnd = Math.min(end, header.dataStart + header.size);
+      if (header.id === ID_SIMPLE_BLOCK) {
+        const block = data.subarray(header.dataStart, elemEnd);
+        const track = readVintValue(block, 0);
+        if (
+          track &&
+          track.value === video.trackNumber &&
+          track.length + 3 < block.byteLength &&
+          (block[track.length + 2] & 0x80) !== 0
+        ) {
+          return block.slice(track.length + 3);
+        }
+      }
+      pos = elemEnd;
+    }
+  }
+  return null;
+}
+
+function buildKeyframeSimpleBlock(
+  trackNumber: number,
+  relTicks: number,
+  framePayload: Uint8Array,
+): Uint8Array {
+  const trackBytes = encodeVint(trackNumber);
+  const clampedRel = Math.max(-32768, Math.min(MAX_INT16, Math.round(relTicks)));
+  const relUnsigned = clampedRel < 0 ? clampedRel + 0x10000 : clampedRel;
+  const blockData = new Uint8Array(
+    trackBytes.byteLength + 3 + framePayload.byteLength,
+  );
+  blockData.set(trackBytes, 0);
+  blockData[trackBytes.byteLength] = (relUnsigned >> 8) & 0xff;
+  blockData[trackBytes.byteLength + 1] = relUnsigned & 0xff;
+  blockData[trackBytes.byteLength + 2] = 0x80; // Keyframe flag
+  blockData.set(framePayload, trackBytes.byteLength + 3);
+  return makeElement(ID_SIMPLE_BLOCK, blockData);
+}
+
+function buildGapClusters(
+  gapStartTicks: number,
+  gapEndTicks: number,
+  videoTrackNumber: number,
+  keyframePayload: Uint8Array,
+  intervalTicks: number,
+  framePadTicks: number,
+  includeEndFrame: boolean,
+): Uint8Array[] {
+  const clusters: Uint8Array[] = [];
+  if (gapEndTicks <= gapStartTicks) return clusters;
+
+  const step = Math.max(1, Math.round(intervalTicks));
+  const timestamps: number[] = [];
+  for (let ts = gapStartTicks; ts < gapEndTicks; ts += step) {
+    timestamps.push(ts);
+  }
+  if (includeEndFrame) {
+    const endFrameTs = Math.max(gapStartTicks, gapEndTicks - framePadTicks);
+    if (
+      timestamps.length === 0 ||
+      endFrameTs - timestamps[timestamps.length - 1] > framePadTicks
+    ) {
+      timestamps.push(endFrameTs);
+    }
+  }
+
+  for (const ts of timestamps) {
+    clusters.push(
+      makeElement(
+        ID_CLUSTER,
+        concatBytes([
+          makeUintElement(ID_CLUSTER_TIMESTAMP, Math.round(ts)),
+          buildKeyframeSimpleBlock(videoTrackNumber, 0, keyframePayload),
+        ]),
+      ),
+    );
+  }
+  return clusters;
+}
+
+export function hasTimelineGaps(
+  segments: Array<{ startTimestamp: number; endTimestamp: number }>,
+  targetDurationMs: number = 0,
+  minGapMs: number = 100,
+): boolean {
+  if (segments.length === 0) return targetDurationMs > 0;
+  const sorted = [...segments].sort(
+    (a, b) => a.startTimestamp - b.startTimestamp,
+  );
+  let cursor = 0;
+  for (const seg of sorted) {
+    if (seg.startTimestamp - cursor >= minGapMs) return true;
+    if (seg.endTimestamp > cursor) cursor = seg.endTimestamp;
+  }
+  return targetDurationMs - cursor >= minGapMs;
+}
+
 export function stitchWebmSegments(
   segments: WebmSegmentInput[],
+  options?: StitchWebmOptions,
 ): StitchedWebmResult {
   if (segments.length === 0) {
     return { bytes: new Uint8Array(0), timelineMap: [] };
   }
-  if (segments.length === 1) {
-    const seg = segments[0];
+
+  const ordered = [...segments].sort(
+    (a, b) => a.startTimestamp - b.startTimestamp,
+  );
+  const targetDurationMs = Math.max(0, options?.targetDurationMs ?? 0);
+
+  if (
+    ordered.length === 1 &&
+    ordered[0].startTimestamp <= 0 &&
+    targetDurationMs <= ordered[0].endTimestamp
+  ) {
+    const seg = ordered[0];
     return {
       bytes: seg.bytes,
       timelineMap: [
@@ -794,7 +997,7 @@ export function stitchWebmSegments(
   }
 
   const parsed: ParsedWebmFile[] = [];
-  for (const seg of segments) {
+  for (const seg of ordered) {
     const file = parseWebmFile(seg);
     if (file) parsed.push(file);
   }
@@ -802,18 +1005,19 @@ export function stitchWebmSegments(
   if (parsed.length === 0) {
     let cursorMs = 0;
     const timelineMap: StitchedTimelineEntry[] = [];
-    for (const seg of segments) {
+    for (const seg of ordered) {
+      const startMs = Math.max(cursorMs, Math.max(0, seg.startTimestamp));
       const dur = Math.max(0, seg.endTimestamp - seg.startTimestamp);
       timelineMap.push({
         sourceStartMs: seg.startTimestamp,
         sourceEndMs: seg.endTimestamp,
-        stitchedStartMs: cursorMs,
-        stitchedEndMs: cursorMs + dur,
+        stitchedStartMs: startMs,
+        stitchedEndMs: startMs + dur,
       });
-      cursorMs += dur;
+      cursorMs = startMs + dur;
     }
     return {
-      bytes: concatBytes(segments.map((s) => s.bytes)),
+      bytes: concatBytes(ordered.map((s) => s.bytes)),
       timelineMap,
     };
   }
@@ -823,12 +1027,22 @@ export function stitchWebmSegments(
   const ticksPerMs = 1_000_000 / baseTimestampScaleNs;
   const msPerTick = baseTimestampScaleNs / 1_000_000;
   const framePadTicks = Math.max(1, Math.round(33 * ticksPerMs));
+  const gapIntervalTicks = Math.max(
+    framePadTicks,
+    Math.round((options?.gapKeyframeIntervalMs ?? 1000) * ticksPerMs),
+  );
+  const minGapFillTicks = Math.max(
+    1,
+    Math.round((options?.minGapFillMs ?? 100) * ticksPerMs),
+  );
+  const gapVideoKeyframe = options?.gapVideoKeyframe;
 
   const mergedTrackByKey = new Map<string, number>();
   const usedUids = new Set<number>();
   const mergedTrackElements: Uint8Array[] = [];
   const segmentTrackRemaps: Array<Map<number, number>> = [];
   let nextTrackNumber = 1;
+  let mergedVideoTrackNumber: number | null = null;
 
   for (const file of parsed) {
     const entries = parseTrackEntries(file.tracksData ?? new Uint8Array(0));
@@ -847,6 +1061,9 @@ export function stitchWebmSegments(
         usedUids.add(assignedUid);
         mergedTrackByKey.set(key, assignedNumber);
         remap.set(entry.trackNumber, assignedNumber);
+        if (entry.trackType === 1 && mergedVideoTrackNumber === null) {
+          mergedVideoTrackNumber = assignedNumber;
+        }
         mergedTrackElements.push(
           rewriteTrackEntry(entry.rawPayload, assignedNumber, assignedUid),
         );
@@ -863,6 +1080,33 @@ export function stitchWebmSegments(
     const file = parsed[segIdx];
     const remap = segmentTrackRemaps[segIdx];
     const scaleRatio = file.timestampScaleNs / baseTimestampScaleNs;
+
+    // Preserve gaps before this segment (leading gap before first segment, or middle gaps)
+    const desiredStartTicks = Math.max(
+      0,
+      Math.round(file.startTimestamp * ticksPerMs),
+    );
+    const segStartTicks = Math.max(cursorTicks, desiredStartTicks);
+    if (segStartTicks > cursorTicks) {
+      if (
+        gapVideoKeyframe &&
+        mergedVideoTrackNumber !== null &&
+        segStartTicks - cursorTicks >= minGapFillTicks
+      ) {
+        stitchedClusters.push(
+          ...buildGapClusters(
+            cursorTicks,
+            segStartTicks,
+            mergedVideoTrackNumber,
+            gapVideoKeyframe,
+            gapIntervalTicks,
+            framePadTicks,
+            false,
+          ),
+        );
+      }
+      cursorTicks = segStartTicks;
+    }
 
     let baseOffsetTicks = 0;
     if (file.clusters.length > 0) {
@@ -1014,6 +1258,29 @@ export function stitchWebmSegments(
     cursorTicks += segDurTicks;
   }
 
+  // Fill trailing gap up to transcript/target duration
+  const targetDurationTicks = Math.round(targetDurationMs * ticksPerMs);
+  if (targetDurationTicks > cursorTicks) {
+    if (
+      gapVideoKeyframe &&
+      mergedVideoTrackNumber !== null &&
+      targetDurationTicks - cursorTicks >= minGapFillTicks
+    ) {
+      stitchedClusters.push(
+        ...buildGapClusters(
+          cursorTicks,
+          targetDurationTicks,
+          mergedVideoTrackNumber,
+          gapVideoKeyframe,
+          gapIntervalTicks,
+          framePadTicks,
+          true,
+        ),
+      );
+    }
+    cursorTicks = targetDurationTicks;
+  }
+
   const updatedInfo = rebuildInfoWithDuration(
     baseFile.infoPayload,
     cursorTicks,
@@ -1041,27 +1308,30 @@ export function stitchWebmSegments(
 
 export function buildStitchedSubtitleCues(
   transcripts: Transcript[],
-  timelineMap: StitchedTimelineEntry[],
+  timelineMap?: StitchedTimelineEntry[],
 ): SubtitleCue[] {
   const combined: SubtitleCue[] = [];
-  for (let i = 0; i < timelineMap.length; i++) {
-    const entry = timelineMap[i];
-    const nextStart =
-      i < timelineMap.length - 1
-        ? timelineMap[i + 1].stitchedStartMs
-        : Infinity;
-    const segCues = buildSegmentSubtitleCues(
-      transcripts,
-      entry.sourceStartMs,
-      entry.sourceEndMs,
+  const entries = timelineMap ?? [];
+  for (const t of transcripts) {
+    const body = t.text.trim();
+    if (!body) continue;
+
+    // Shift only if the overlapping segment was nudged forward due to clock overlap
+    const matched = entries.find(
+      (entry) =>
+        t.startTimestamp >= entry.sourceStartMs &&
+        t.startTimestamp < entry.sourceEndMs,
     );
-    for (const cue of segCues) {
-      const startMs = cue.startMs + entry.stitchedStartMs;
-      if (startMs >= nextStart) continue;
-      const rawEndMs = cue.endMs + entry.stitchedStartMs;
-      const endMs = Math.max(startMs + 1, Math.min(rawEndMs, nextStart));
-      combined.push({ startMs, endMs, text: cue.text });
-    }
+    const offsetMs = matched ? matched.stitchedStartMs - matched.sourceStartMs : 0;
+
+    const startMs = Math.max(0, Math.round(t.startTimestamp + offsetMs));
+    const endMs = Math.max(
+      startMs + 1,
+      Math.round(t.endTimestamp + offsetMs),
+    );
+    const translation = t.translation?.trim();
+    const text = `Speaker ${t.speakerId}: ${body}${translation ? `\n(${translation})` : ""}`;
+    combined.push({ startMs, endMs, text });
   }
   return combined.sort((a, b) => a.startMs - b.startMs);
 }

@@ -4,8 +4,12 @@ import {
   buildSegmentSubtitleCues,
   buildStitchedSubtitleCues,
   embedSubtitlesInWebm,
+  extractFirstVideoKeyframe,
+  hasTimelineGaps,
+  inspectWebmVideoTrack,
   stitchWebmSegments,
   type WebmSegmentInput,
+  type WebmVideoTrackInfo,
 } from "../utils/webmSubtitles";
 
 export const TOKENS_PER_VIDEO_FRAME = 258;
@@ -250,6 +254,183 @@ export interface ExportVideoOptions {
   withSubtitles?: boolean;
   transcripts?: Transcript[];
   stitchParts?: boolean;
+}
+
+function drawGapCanvas(width: number, height: number): HTMLCanvasElement {
+  const evenW = Math.max(2, width - (width % 2));
+  const evenH = Math.max(2, height - (height % 2));
+  const canvas = document.createElement("canvas");
+  canvas.width = evenW;
+  canvas.height = evenH;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    ctx.fillStyle = "#0a0a0a";
+    ctx.fillRect(0, 0, evenW, evenH);
+    const fontSize = Math.max(14, Math.round(evenH * 0.05));
+    ctx.fillStyle = "#737373";
+    ctx.font = `500 ${fontSize}px system-ui, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("No video", evenW / 2, evenH / 2);
+  }
+  return canvas;
+}
+
+async function encodeGapKeyframeWebCodecs(
+  canvas: HTMLCanvasElement,
+  trackInfo: WebmVideoTrackInfo,
+): Promise<Uint8Array | undefined> {
+  const WebCodecsVideoEncoder = globalThis.VideoEncoder;
+  const WebCodecsVideoFrame = globalThis.VideoFrame;
+  if (
+    typeof WebCodecsVideoEncoder === "undefined" ||
+    typeof WebCodecsVideoFrame === "undefined"
+  ) {
+    return undefined;
+  }
+  const candidates =
+    trackInfo.codecId === "V_VP9"
+      ? ["vp09.00.31.08", "vp09.00.40.08", "vp09.00.50.08", "vp09.00.10.08"]
+      : trackInfo.codecId === "V_VP8"
+        ? ["vp8"]
+        : [];
+  if (candidates.length === 0) return undefined;
+
+  let chosenConfig: VideoEncoderConfig | null = null;
+  for (const codec of candidates) {
+    const config: VideoEncoderConfig = {
+      codec,
+      width: canvas.width,
+      height: canvas.height,
+      bitrate: 150_000,
+      framerate: 1,
+    };
+    try {
+      const support = await WebCodecsVideoEncoder.isConfigSupported(config);
+      if (support.supported) {
+        chosenConfig = support.config ?? config;
+        break;
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  if (!chosenConfig) return undefined;
+
+  return new Promise<Uint8Array | undefined>((resolve) => {
+    let settled = false;
+    const finish = (bytes?: Uint8Array) => {
+      if (settled) return;
+      settled = true;
+      resolve(bytes);
+    };
+
+    let encoder: VideoEncoder | null = null;
+    try {
+      encoder = new WebCodecsVideoEncoder({
+        output: (chunk) => {
+          const out = new Uint8Array(chunk.byteLength);
+          chunk.copyTo(out);
+          finish(out.byteLength > 0 ? out : undefined);
+        },
+        error: () => finish(undefined),
+      });
+      encoder.configure(chosenConfig);
+      const frame = new WebCodecsVideoFrame(canvas, { timestamp: 0 });
+      encoder.encode(frame, { keyFrame: true });
+      frame.close();
+      encoder
+        .flush()
+        .then(() => finish(undefined))
+        .catch(() => finish(undefined))
+        .finally(() => {
+          try {
+            encoder?.close();
+          } catch {
+            // ignore
+          }
+        });
+    } catch {
+      try {
+        encoder?.close();
+      } catch {
+        // ignore
+      }
+      finish(undefined);
+    }
+  });
+}
+
+async function encodeGapKeyframeMediaRecorder(
+  canvas: HTMLCanvasElement,
+  trackInfo: WebmVideoTrackInfo,
+): Promise<Uint8Array | undefined> {
+  if (
+    typeof MediaRecorder === "undefined" ||
+    typeof canvas.captureStream !== "function"
+  ) {
+    return undefined;
+  }
+  const mime =
+    trackInfo.codecId === "V_VP9"
+      ? "video/webm;codecs=vp9"
+      : trackInfo.codecId === "V_VP8"
+        ? "video/webm;codecs=vp8"
+        : "";
+  if (!mime || !MediaRecorder.isTypeSupported?.(mime)) return undefined;
+
+  const stream = canvas.captureStream(5);
+  try {
+    const chunks: Blob[] = [];
+    const recorder = new MediaRecorder(stream, {
+      mimeType: mime,
+      videoBitsPerSecond: 150_000,
+    });
+    const done = new Promise<Uint8Array | undefined>((resolve) => {
+      const timer = setTimeout(() => {
+        try {
+          if (recorder.state !== "inactive") recorder.stop();
+        } catch {
+          resolve(undefined);
+        }
+      }, 250);
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+      recorder.onerror = () => {
+        clearTimeout(timer);
+        resolve(undefined);
+      };
+      recorder.onstop = async () => {
+        clearTimeout(timer);
+        try {
+          if (chunks.length === 0) return resolve(undefined);
+          const blob = new Blob(chunks, { type: mime });
+          const bytes = new Uint8Array(await blob.arrayBuffer());
+          resolve(extractFirstVideoKeyframe(bytes) ?? undefined);
+        } catch {
+          resolve(undefined);
+        }
+      };
+      recorder.start();
+    });
+    return await done;
+  } finally {
+    stream.getTracks().forEach((t) => t.stop());
+  }
+}
+
+async function createGapVideoKeyframe(
+  sampleWebmBytes: Uint8Array<ArrayBuffer>,
+): Promise<Uint8Array | undefined> {
+  if (typeof document === "undefined") return undefined;
+  const trackInfo = inspectWebmVideoTrack(sampleWebmBytes);
+  if (!trackInfo) return undefined;
+
+  const canvas = drawGapCanvas(trackInfo.width, trackInfo.height);
+  const encoded = await encodeGapKeyframeWebCodecs(canvas, trackInfo);
+  if (encoded) return encoded;
+  return encodeGapKeyframeMediaRecorder(canvas, trackInfo);
 }
 
 function selectPreferredMimeType(): string {
@@ -696,8 +877,15 @@ export class VideoCaptureManager {
     const transcripts = options?.transcripts ?? [];
     const stitchParts = Boolean(options?.stitchParts);
     const suffix = withSubtitles ? "-subtitled" : "";
+    const transcriptDurationMs = transcripts.reduce(
+      (max, t) => Math.max(max, t.endTimestamp),
+      0,
+    );
+    const shouldStitch =
+      stitchParts &&
+      (segments.length > 1 || hasTimelineGaps(segments, transcriptDurationMs));
 
-    if (stitchParts && segments.length > 1) {
+    if (shouldStitch) {
       const inputs: WebmSegmentInput[] = await Promise.all(
         segments.map(async (seg) => ({
           bytes: new Uint8Array(await seg.blob.arrayBuffer()),
@@ -705,7 +893,14 @@ export class VideoCaptureManager {
           endTimestamp: seg.endTimestamp,
         })),
       );
-      const stitched = stitchWebmSegments(inputs);
+      const needsGapFill = hasTimelineGaps(inputs, transcriptDurationMs);
+      const gapVideoKeyframe = needsGapFill
+        ? await createGapVideoKeyframe(inputs[0].bytes)
+        : undefined;
+      const stitched = stitchWebmSegments(inputs, {
+        targetDurationMs: transcriptDurationMs || undefined,
+        gapVideoKeyframe,
+      });
       const mimeType = segments[0].mimeType || "video/webm";
       const outBytes = withSubtitles
         ? embedSubtitlesInWebm(

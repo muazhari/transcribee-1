@@ -1160,6 +1160,207 @@ test.describe("Video Capture Suite", () => {
     expect(downloads.some((name) => name.includes("-part-2.webm"))).toBe(true);
   });
 
+  test("preserves leading, middle, and trailing gaps in stitched WebM export matching transcript duration", async ({
+    page,
+  }) => {
+    await setupMockEnvironment(page, { seedConfig: true });
+    await page.goto("/");
+
+    // Record two real short WebM blobs via canvas MediaRecorder inside the browser
+    const parts = await page.evaluate(async () => {
+      const makePart = async (label: string, color: string) => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 320;
+        canvas.height = 180;
+        const ctx = canvas.getContext("2d")!;
+        ctx.fillStyle = color;
+        ctx.fillRect(0, 0, 320, 180);
+        ctx.fillStyle = "#fff";
+        ctx.font = "bold 20px sans-serif";
+        ctx.fillText(label, 20, 96);
+
+        const stream = canvas.captureStream(10);
+        const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
+          ? "video/webm;codecs=vp9"
+          : "video/webm;codecs=vp8";
+        const recorder = new MediaRecorder(stream, { mimeType });
+        const chunks: Blob[] = [];
+        recorder.ondataavailable = (e) => {
+          if (e.data.size > 0) chunks.push(e.data);
+        };
+        const stopped = new Promise<void>((res) => {
+          recorder.onstop = () => res();
+        });
+        recorder.start();
+        await new Promise((r) => setTimeout(r, 400));
+        recorder.stop();
+        await stopped;
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(chunks, { type: mimeType });
+        const bytes = Array.from(new Uint8Array(await blob.arrayBuffer()));
+        return { mimeType, bytes };
+      };
+      return [
+        await makePart("Part 1", "#1d4ed8"),
+        await makePart("Part 2", "#047857"),
+      ];
+    });
+
+    await seedDatabase(page, {
+      sessions: [
+        {
+          id: "sess-stitch-gaps",
+          createdAt: "2026-01-01T10:00:00.000Z",
+          title: "Stitch Gaps Demo",
+        },
+      ],
+      transcripts: [
+        {
+          id: "sg-lead",
+          sessionId: "sess-stitch-gaps",
+          speakerId: "1",
+          text: "Leading gap speech",
+          isFinal: true,
+          startTimestamp: 200,
+          endTimestamp: 1500,
+          duration: 1300,
+          language: "en",
+        },
+        {
+          id: "sg-p1",
+          sessionId: "sess-stitch-gaps",
+          speakerId: "1",
+          text: "During part one",
+          isFinal: true,
+          startTimestamp: 2100,
+          endTimestamp: 2400,
+          duration: 300,
+          language: "en",
+        },
+        {
+          id: "sg-mid",
+          sessionId: "sess-stitch-gaps",
+          speakerId: "2",
+          text: "Middle gap speech",
+          isFinal: true,
+          startTimestamp: 4000,
+          endTimestamp: 5500,
+          duration: 1500,
+          language: "en",
+        },
+        {
+          id: "sg-p2",
+          sessionId: "sess-stitch-gaps",
+          speakerId: "2",
+          text: "During part two",
+          isFinal: true,
+          startTimestamp: 6100,
+          endTimestamp: 6400,
+          duration: 300,
+          language: "en",
+        },
+        {
+          id: "sg-tail",
+          sessionId: "sess-stitch-gaps",
+          speakerId: "1",
+          text: "Trailing gap speech",
+          isFinal: true,
+          startTimestamp: 8500,
+          endTimestamp: 10000,
+          duration: 1500,
+          language: "en",
+        },
+      ],
+      videoChunks: [
+        {
+          sessionId: "sess-stitch-gaps",
+          segmentId: "seg-g1",
+          startTimestamp: 2000,
+          endTimestamp: 2500,
+          mimeType: parts[0].mimeType,
+          bytes: parts[0].bytes,
+        },
+        {
+          sessionId: "sess-stitch-gaps",
+          segmentId: "seg-g2",
+          startTimestamp: 6000,
+          endTimestamp: 6500,
+          mimeType: parts[1].mimeType,
+          bytes: parts[1].bytes,
+        },
+      ],
+    });
+    await page.reload();
+
+    await page.getByText("Stitch Gaps Demo").click();
+    await page
+      .locator("div.hidden.lg\\:flex")
+      .getByRole("button", { name: /📥 Export/i })
+      .click();
+
+    await expect(page.getByText(/2 video parts recorded/i)).toBeVisible();
+    const downloadPromise = page.waitForEvent("download");
+    await page
+      .getByRole("button", { name: /Export Video \+ Subtitles \(\.webm\)/i })
+      .click();
+    const download = await downloadPromise;
+    const outPath = await download.path();
+    const buf = fs.readFileSync(outPath!);
+
+    // Verify all transcripts (including leading, middle, and trailing gap lines) are embedded
+    const text = buf.toString("latin1");
+    expect(text).toContain("Leading gap speech");
+    expect(text).toContain("During part one");
+    expect(text).toContain("Middle gap speech");
+    expect(text).toContain("During part two");
+    expect(text).toContain("Trailing gap speech");
+
+    // Verify EBML Info.Duration == 10000ms (matching transcript duration)
+    let durationMs: number | null = null;
+    for (let i = 0; i < buf.length - 11; i++) {
+      if (buf[i] === 0x44 && buf[i + 1] === 0x89 && buf[i + 2] === 0x88) {
+        durationMs = buf.readDoubleBE(i + 3);
+        break;
+      }
+    }
+    expect(durationMs).toBe(10000);
+
+    // Verify Chromium <video> loads the exported WebM and reports ~10s duration
+    const base64 = buf.toString("base64");
+    const videoMeta = await page.evaluate(async (b64) => {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const blob = new Blob([bytes], { type: "video/webm" });
+      const url = URL.createObjectURL(blob);
+      const v = document.createElement("video");
+      v.muted = true;
+      v.preload = "metadata";
+      const loaded = await new Promise<{ duration: number; width: number; height: number; error: string | null }>(
+        (resolve) => {
+          const timer = setTimeout(
+            () => resolve({ duration: v.duration, width: v.videoWidth, height: v.videoHeight, error: "timeout" }),
+            5000,
+          );
+          v.onloadedmetadata = () => {
+            clearTimeout(timer);
+            resolve({ duration: v.duration, width: v.videoWidth, height: v.videoHeight, error: null });
+          };
+          v.onerror = () => {
+            clearTimeout(timer);
+            resolve({ duration: v.duration, width: v.videoWidth, height: v.videoHeight, error: v.error?.message || "media error" });
+          };
+          v.src = url;
+        },
+      );
+      URL.revokeObjectURL(url);
+      return loaded;
+    }, base64);
+    expect(videoMeta.error).toBeNull();
+    expect(videoMeta.duration).toBeGreaterThanOrEqual(9.5);
+    expect(videoMeta.duration).toBeLessThanOrEqual(10.5);
+  });
+
   test("keeps the same video element mounted for PiP across video parts and gaps while syncing src and currentTime", async ({
     page,
   }) => {
