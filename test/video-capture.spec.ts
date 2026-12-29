@@ -1568,7 +1568,7 @@ test.describe("Video Capture Suite", () => {
     await expect(page.getByText("GOOD", { exact: true })).toBeVisible();
     await expect(
       page.getByTestId("video-moment-method-badge"),
-    ).toContainText("gemini-decision-1");
+    ).toContainText("Online");
     await expect(page.getByText(/Video Moments Fallback:/i)).toHaveCount(0);
 
     // Initial slide approved via configured gemini-decision-1
@@ -1695,7 +1695,7 @@ test.describe("Video Capture Suite", () => {
     await page.getByRole("button", { name: /🎙️ Start Recording/i }).click();
 
     const badge = page.getByTestId("video-moment-method-badge");
-    await expect(badge).toContainText("gemini-decision-2");
+    await expect(badge).toContainText("Online");
     await expect(
       page.getByRole("button", { name: /Video Moments \(1\)/i }),
     ).toBeVisible({ timeout: 5000 });
@@ -1706,7 +1706,7 @@ test.describe("Video Capture Suite", () => {
       (window as any).__drawMockScreen?.("Slide 2: Rate Limited", "#7c2d12");
     });
 
-    await expect(badge).toContainText("Offline Fallback", { timeout: 6000 });
+    await expect(badge).toContainText("Offline", { timeout: 6000 });
     await expect(
       page.getByText(
         /Video Moments Fallback:.*gemini-decision-2 failed.*using offline capture\./i,
@@ -1722,7 +1722,7 @@ test.describe("Video Capture Suite", () => {
       (window as any).__drawMockScreen?.("Slide 3: Recovered", "#065f46");
     });
 
-    await expect(badge).toContainText("gemini-decision-2", { timeout: 8000 });
+    await expect(badge).toContainText("Online", { timeout: 8000 });
     await expect(page.getByText(/Video Moments Fallback:/i)).toHaveCount(0);
     await expect(
       page.getByRole("button", { name: /Video Moments \(3\)/i }),
@@ -1769,7 +1769,7 @@ test.describe("Video Capture Suite", () => {
       .selectOption("online");
     await page.getByRole("button", { name: "Save", exact: true }).click();
 
-    await expect(badge).toContainText("gemini-decision-2");
+    await expect(badge).toContainText("Online");
     await page.waitForTimeout(4200);
     await page.evaluate(() => {
       (window as any).__drawMockScreen?.("Slide 2: Online Only Error", "#1e3a8a");

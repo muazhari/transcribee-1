@@ -1,6 +1,12 @@
 "use client";
 
-import { useRef, useEffect, useState, useMemo, useSyncExternalStore } from "react";
+import {
+  useRef,
+  useEffect,
+  useState,
+  useMemo,
+  useSyncExternalStore,
+} from "react";
 import { useAppSelector } from "../lib/store/storeHooks";
 import { VideoFrame } from "../lib/services/db";
 import { AudioCaptureManager } from "../lib/services/audioCapture";
@@ -155,12 +161,16 @@ export default function TranscriptPanel({
     const el = containerRef.current;
     if (!el) return;
     const isAtBottom =
-      el.scrollHeight - el.scrollTop - el.clientHeight < SCROLL_BOTTOM_THRESHOLD;
+      el.scrollHeight - el.scrollTop - el.clientHeight <
+      SCROLL_BOTTOM_THRESHOLD;
     isAutoScrollLocked.current = isAtBottom;
     setUnpinnedKey(!isAtBottom && transcripts.length > 0 ? pinKey : null);
   };
 
-  const handleTranscriptClick = (startTimestamp: number, endTimestamp: number) =>
+  const handleTranscriptClick = (
+    startTimestamp: number,
+    endTimestamp: number,
+  ) =>
     AudioCaptureManager.playTokenAudio(
       activeSession.id,
       startTimestamp,
@@ -279,10 +289,8 @@ export default function TranscriptPanel({
                   }`}
                 >
                   {videoMomentStatus.method === "online"
-                    ? `${videoMomentStatus.fallbackReason ? "⚠️" : "✨"} ${videoMomentStatus.model ?? "Online"}`
-                    : videoMomentStatus.method === "offline-fallback"
-                      ? "⚠️ Offline Fallback"
-                      : "⚡ Offline"}
+                    ? `${videoMomentStatus.fallbackReason ? "⚠️" : "✨"} Online`
+                    : `${videoMomentStatus.method === "offline-fallback" ? "⚠️" : "⚡"} Offline`}
                 </span>
               )}
             </div>
@@ -318,10 +326,7 @@ export default function TranscriptPanel({
       )}
 
       {/* Video Moments Strip */}
-      <VideoFrameStrip
-        frames={videoFrames}
-        onSelectFrame={setLightboxFrame}
-      />
+      <VideoFrameStrip frames={videoFrames} onSelectFrame={setLightboxFrame} />
 
       {/* Live Transcript Content Panel */}
       <div className="flex-1 min-h-0 relative flex flex-col">
