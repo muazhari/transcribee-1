@@ -215,7 +215,11 @@ export default function SettingsDrawer({
           const seen = new Set<string>();
           const found: { deviceId: string; label: string }[] = [];
           for (const d of devices) {
-            if (d.kind !== "videoinput" || !d.deviceId || seen.has(d.deviceId)) {
+            if (
+              d.kind !== "videoinput" ||
+              !d.deviceId ||
+              seen.has(d.deviceId)
+            ) {
               continue;
             }
             seen.add(d.deviceId);
@@ -582,9 +586,9 @@ export default function SettingsDrawer({
             label="Video Moments Method"
             error={errors.videoMomentsMethod?.message}
             options={[
-              { value: "auto", label: "Auto (online with offline fallback)" },
-              { value: "online", label: "Online" },
-              { value: "offline", label: "Offline" },
+              { value: "auto", label: "Auto (Online with offline fallback)" },
+              { value: "online", label: "Online only" },
+              { value: "offline", label: "Offline only" },
             ]}
             {...register("videoMomentsMethod")}
           />
