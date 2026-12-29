@@ -1,4 +1,5 @@
 import { db, Transcript, VideoChunk, VideoFrame } from "./db";
+import { SCREEN_VIDEO_CONSTRAINTS } from "./audioCapture";
 import { triggerBlobDownload } from "../utils/exportUtils";
 import {
   buildSegmentSubtitleCues,
@@ -49,12 +50,6 @@ const MIME_CANDIDATES = [
   "video/webm",
 ];
 
-export const VIDEO_CAPTURE_CONSTRAINTS: MediaTrackConstraints = {
-  frameRate: { ideal: 15, max: 30 },
-  width: { ideal: 1920 },
-  height: { ideal: 1080 },
-};
-
 const DIFF_WIDTH = 16;
 const DIFF_HEIGHT = 9;
 const DIFF_THRESHOLD = 12;
@@ -62,10 +57,28 @@ const MIN_AUTO_FRAME_INTERVAL_MS = 4_000;
 const MAX_AUTO_FRAME_INTERVAL_MS = 30_000;
 const SAMPLE_CHECK_INTERVAL_MS = 3_000;
 const MAX_FRAME_WIDTH = 1920;
-const JPEG_QUALITY = 0.85;
-const VIDEO_BITS_PER_SECOND = 3_000_000;
+const JPEG_QUALITY = 0.88;
 const TIMESLICE_MS = 5_000;
 const STOP_TIMEOUT_MS = 2_000;
+
+const CAMERA_VIDEO_CONSTRAINTS: MediaTrackConstraints = {
+  frameRate: { ideal: 15, max: 30 },
+  width: { ideal: 1920 },
+  height: { ideal: 1080 },
+};
+
+// Scale MediaRecorder bitrate to track resolution so dense text stays sharp without bloating smaller streams.
+export function getTargetVideoBitrate(
+  width?: number,
+  height?: number,
+): number {
+  if (!width || !height) return 4_000_000;
+  const pixels = width * height;
+  if (pixels <= 1280 * 720) return 2_500_000;
+  if (pixels <= 1920 * 1080) return 4_000_000;
+  if (pixels <= 2560 * 1440) return 6_000_000;
+  return 8_000_000;
+}
 
 export interface CompiledVideoSegment {
   segmentId: string;
@@ -514,7 +527,7 @@ export class VideoCaptureManager {
 
     if (source === "camera") {
       stream = await navigator.mediaDevices.getUserMedia({
-        video: VIDEO_CAPTURE_CONSTRAINTS,
+        video: CAMERA_VIDEO_CONSTRAINTS,
         audio: false,
       });
       ownsStream = true;
@@ -529,7 +542,7 @@ export class VideoCaptureManager {
         ownsStream = false;
       } else {
         stream = await navigator.mediaDevices.getDisplayMedia({
-          video: VIDEO_CAPTURE_CONSTRAINTS,
+          video: SCREEN_VIDEO_CONSTRAINTS,
           audio: false,
         });
         ownsStream = true;
@@ -548,9 +561,13 @@ export class VideoCaptureManager {
       );
     }
 
-    // Hint encoders to favor sharp text/UI edges over motion smoothing on screen shares.
+    // Prioritize spatial sharpness/text readability over motion smoothness on screen shares
     if (source === "screen" && "contentHint" in videoTrack) {
-      videoTrack.contentHint = "detail";
+      try {
+        videoTrack.contentHint = "detail";
+      } catch {
+        // Ignore read-only or unsupported contentHint implementations
+      }
     }
 
     this.sourceStream = stream;
@@ -593,8 +610,15 @@ export class VideoCaptureManager {
     this.mimeType = selectedMime || "video/webm";
 
     try {
+      const trackSettings =
+        typeof videoTrack.getSettings === "function"
+          ? videoTrack.getSettings()
+          : undefined;
       const recorderOptions: MediaRecorderOptions = {
-        videoBitsPerSecond: VIDEO_BITS_PER_SECOND,
+        videoBitsPerSecond: getTargetVideoBitrate(
+          trackSettings?.width,
+          trackSettings?.height,
+        ),
         ...(selectedMime ? { mimeType: selectedMime } : {}),
       };
       const recorder = new MediaRecorder(recordStream, recorderOptions);

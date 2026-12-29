@@ -1,5 +1,4 @@
 import { db } from "./db";
-import { VIDEO_CAPTURE_CONSTRAINTS } from "./videoCapture";
 
 export interface ResamplerState {
   position: number;
@@ -38,6 +37,13 @@ const getAudioContextClass = () =>
   window.AudioContext ||
   (window as unknown as { webkitAudioContext: typeof AudioContext })
     .webkitAudioContext;
+
+// Capture native screen/window resolution (up to 4K) so small text is not downscaled at source
+export const SCREEN_VIDEO_CONSTRAINTS: MediaTrackConstraints = {
+  frameRate: { ideal: 15, max: 30 },
+  width: { max: 3840 },
+  height: { max: 2160 },
+};
 
 export class AudioCaptureManager {
   private audioContext: AudioContext | null = null;
@@ -165,7 +171,7 @@ export class AudioCaptureManager {
       if (getSpeaker) {
         this.speakerStream = await navigator.mediaDevices.getDisplayMedia({
           audio: true,
-          video: VIDEO_CAPTURE_CONSTRAINTS,
+          video: SCREEN_VIDEO_CONSTRAINTS,
         });
         if (this.speakerStream.getAudioTracks().length === 0) {
           throw new Error(

@@ -23,6 +23,7 @@ import {
   computeFrameDiff,
   findNearestFrame,
   getMaxContextFrames,
+  getTargetVideoBitrate,
   getVideoTimeRanges,
   selectContextFrames,
 } from "../src/lib/services/videoCapture";
@@ -402,6 +403,14 @@ describe("getSessionTitle", () => {
 });
 
 describe("videoCapture helpers", () => {
+  test("getTargetVideoBitrate scales bitrate with resolution and falls back cleanly", () => {
+    assert.equal(getTargetVideoBitrate(), 4_000_000);
+    assert.equal(getTargetVideoBitrate(1280, 720), 2_500_000);
+    assert.equal(getTargetVideoBitrate(1920, 1080), 4_000_000);
+    assert.equal(getTargetVideoBitrate(2560, 1440), 6_000_000);
+    assert.equal(getTargetVideoBitrate(3840, 2160), 8_000_000);
+  });
+
   test("getVideoTimeRanges aggregates segment bounds chronologically", () => {
     const chunks: VideoChunk[] = [
       {
