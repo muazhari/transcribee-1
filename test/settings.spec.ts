@@ -222,24 +222,36 @@ test.describe("Settings & Audio Routing Suite", () => {
 
     const aiModelInput = page.locator('input[name="aiModel"]');
     const thinkingInput = page.locator('input[name="aiThinkingLevel"]');
+    const decisionModelInput = page.locator('input[name="decisionModel"]');
     const sttModelInput = page.locator('input[name="transcriptionModel"]');
 
     // Stacked vertically on different lines
     const aiBox = await aiModelInput.boundingBox();
     const thinkingBox = await thinkingInput.boundingBox();
+    const decisionBox = await decisionModelInput.boundingBox();
     const sttBox = await sttModelInput.boundingBox();
-    expect(aiBox && thinkingBox && sttBox).toBeTruthy();
+    expect(aiBox && thinkingBox && decisionBox && sttBox).toBeTruthy();
     expect(thinkingBox!.y).toBeGreaterThan(aiBox!.y + aiBox!.height);
-    expect(sttBox!.y).toBeGreaterThan(thinkingBox!.y + thinkingBox!.height);
+    expect(decisionBox!.y).toBeGreaterThan(thinkingBox!.y + thinkingBox!.height);
+    expect(sttBox!.y).toBeGreaterThan(decisionBox!.y + decisionBox!.height);
 
     // Preset selection for Gemini Thinking Level
     await thinkingInput.click();
     await page.getByRole("option", { name: "medium", exact: true }).click();
     await expect(thinkingInput).toHaveValue("medium");
 
-    // Free-text values for all three fields
+    // Default & preset selection for Decision Model
+    await expect(decisionModelInput).toHaveValue("gemini-decision-2");
+    await decisionModelInput.click();
+    await page
+      .getByRole("option", { name: "gemini-decision-1", exact: true })
+      .click();
+    await expect(decisionModelInput).toHaveValue("gemini-decision-1");
+
+    // Free-text values for all four fields
     await aiModelInput.fill("gemini-custom-preview");
     await thinkingInput.fill("high");
+    await decisionModelInput.fill("gemini-decision-custom");
     await sttModelInput.fill("stt-custom-v7");
 
     await page.getByRole("button", { name: "Save", exact: true }).click();
@@ -253,6 +265,7 @@ test.describe("Settings & Audio Routing Suite", () => {
       .toMatchObject({
         aiModel: "gemini-custom-preview",
         aiThinkingLevel: "high",
+        decisionModel: "gemini-decision-custom",
         transcriptionModel: "stt-custom-v7",
       });
   });

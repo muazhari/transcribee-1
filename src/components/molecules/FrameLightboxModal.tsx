@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect } from "react";
+import { useEffect } from "react";
 import { Transcript, VideoFrame } from "../../lib/services/db";
 import { formatMsToTime } from "../../lib/utils/transcriptUtils";
 import { triggerBlobDownload } from "../../lib/utils/exportUtils";

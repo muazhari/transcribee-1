@@ -17,6 +17,7 @@ export interface MockConfigOverrides {
   googleApiKey?: string;
   aiModel?: string;
   aiThinkingLevel?: string;
+  decisionModel?: string;
   transcriptionModel?: string;
   languageHints?: string[];
   enableEndpointDetection?: boolean;
@@ -102,6 +103,7 @@ export async function setupMockEnvironment(
       (window as any).__sentWsConfigs = [];
       (window as any).__playedAudioBuffers = [];
       (window as any).__geminiRequests = [];
+      (window as any).__decisionRequests = [];
       (window as any).__userMediaCalls = 0;
       (window as any).__cameraMediaCalls = 0;
       (window as any).__displayMediaCalls = 0;
@@ -117,6 +119,7 @@ export async function setupMockEnvironment(
           googleApiKey: "test-gemini-key-xyz",
           aiModel: "gemini-helium",
           aiThinkingLevel: "low",
+          decisionModel: "gemini-decision-2",
           transcriptionModel: "stt-rt-v6",
           languageHints: ["en", "id"],
           enableEndpointDetection: true,
@@ -147,6 +150,70 @@ export async function setupMockEnvironment(
             : input instanceof URL
               ? input.href
               : input.url;
+
+        if (url.includes("/v1beta/decisions")) {
+          const reqObj = input instanceof Request ? input : null;
+          let parsedBody: any = {};
+          const rawBody = reqObj
+            ? await reqObj.clone().text()
+            : typeof init?.body === "string"
+              ? init.body
+              : "";
+          if (rawBody) {
+            try {
+              parsedBody = JSON.parse(rawBody);
+            } catch {
+              // ignore unparseable body
+            }
+          }
+          const headers = reqObj ? reqObj.headers : new Headers(init?.headers);
+          (window as any).__decisionRequests.push({
+            model: parsedBody.model,
+            apiKey: headers.get("x-goog-api-key"),
+            inputCount: Array.isArray(parsedBody.input)
+              ? parsedBody.input.length
+              : 0,
+            imageCount: Array.isArray(parsedBody.input)
+              ? parsedBody.input.filter((p: any) => p?.type === "image").length
+              : 0,
+            body: parsedBody,
+          });
+
+          const handler = (window as any).__mockDecisionHandler;
+          const result =
+            typeof handler === "function"
+              ? handler(parsedBody)
+              : { isImportant: 0.95, isNew: 0.95 };
+
+          if (result?.status && result.status >= 400) {
+            return new Response(
+              JSON.stringify({ error: { message: "Mock decision error" } }),
+              {
+                status: result.status,
+                headers: { "Content-Type": "application/json" },
+              },
+            );
+          }
+
+          return new Response(
+            JSON.stringify({
+              answers: {
+                is_important_content: {
+                  type: "noul",
+                  noul: result?.isImportant ?? 0.95,
+                  confidence: result?.isImportant ?? 0.95,
+                },
+                is_meaningfully_new: {
+                  type: "noul",
+                  noul: result?.isNew ?? 0.95,
+                  confidence: result?.isNew ?? 0.95,
+                },
+              },
+              usage: { total_input_tokens: 344, total_output_tokens: 0 },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
 
         if (url.includes("generativelanguage.googleapis.com")) {
           if (init?.body && typeof init.body === "string") {

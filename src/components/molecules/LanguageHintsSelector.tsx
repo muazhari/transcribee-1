@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import { useState } from "react";
 
 export const SUPPORTED_LANGUAGES = [
   { code: "af", name: "Afrikaans" },

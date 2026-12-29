@@ -121,6 +121,15 @@ export function useRecordingSession(openSettings: () => void) {
             ? audioCaptureManager.getDisplayStream()
             : null,
         audioTrack: audioCaptureManager.getMixedAudioTrack(),
+        googleApiKey: store.getState().config.googleApiKey,
+        decisionModel: store.getState().config.decisionModel,
+        getRecentTranscript: () =>
+          store
+            .getState()
+            .transcription.transcripts.slice(-2)
+            .map((t) => t.text)
+            .join(" ")
+            .trim(),
         onFrameCaptured: (frame) => {
           dispatch(addSessionVideoFrame(frame));
           dispatch(setSessionHasVideo(true));
@@ -424,6 +433,16 @@ export function useRecordingSession(openSettings: () => void) {
             alert(`Could not start video capture: ${errMsg}`);
           }
         }
+      }
+
+      if (
+        prev.googleApiKey !== next.googleApiKey ||
+        prev.decisionModel !== next.decisionModel
+      ) {
+        videoCaptureManager.updateDecisionConfig({
+          googleApiKey: next.googleApiKey,
+          decisionModel: next.decisionModel,
+        });
       }
 
       if (hasSonioxConfigChanged(prev, next)) {

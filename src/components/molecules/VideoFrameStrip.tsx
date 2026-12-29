@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import { useState } from "react";
 import { VideoFrame } from "../../lib/services/db";
 import { formatMsToTime } from "../../lib/utils/transcriptUtils";
 

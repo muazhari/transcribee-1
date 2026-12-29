@@ -1,6 +1,6 @@
 "use client";
 
-import React, {
+import {
   useState,
   useEffect,
   useMemo,
@@ -22,7 +22,9 @@ import LanguageHintsSelector, {
 } from "./molecules/LanguageHintsSelector";
 
 import {
+  DEFAULT_DECISION_MODEL,
   DEFAULT_GEMINI_THINKING_LEVEL,
+  GEMINI_DECISION_MODEL_OPTIONS,
   GEMINI_MODEL_OPTIONS,
   GEMINI_THINKING_LEVELS,
 } from "../lib/services/gemini";
@@ -137,6 +139,7 @@ const settingsFormSchema = z.object({
   googleApiKey: z.string(),
   aiModel: z.string().trim().min(1, "Gemini model is required"),
   aiThinkingLevel: z.string(),
+  decisionModel: z.string().trim().min(1, "Decision model is required"),
   transcriptionModel: z.string().trim().min(1, "STT model is required"),
   languageHints: z
     .array(z.string())
@@ -186,6 +189,7 @@ export default function SettingsDrawer({
     () => ({
       ...config,
       aiThinkingLevel: config.aiThinkingLevel ?? DEFAULT_GEMINI_THINKING_LEVEL,
+      decisionModel: config.decisionModel || DEFAULT_DECISION_MODEL,
     }),
     [config],
   );
@@ -336,6 +340,23 @@ export default function SettingsDrawer({
                 onBlur={field.onBlur}
                 options={GEMINI_THINKING_LEVELS}
                 placeholder="Select or enter thinking level"
+                error={fieldState.error?.message}
+              />
+            )}
+          />
+
+          <Controller
+            name="decisionModel"
+            control={control}
+            render={({ field, fieldState }) => (
+              <ComboInput
+                label="Decision Model"
+                name={field.name}
+                value={field.value}
+                onChange={field.onChange}
+                onBlur={field.onBlur}
+                options={GEMINI_DECISION_MODEL_OPTIONS}
+                placeholder="Select or enter decision model"
                 error={fieldState.error?.message}
               />
             )}

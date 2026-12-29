@@ -20,13 +20,16 @@ import { fitToTokenLimit } from "../src/components/ChatPanel";
 import { SonioxStreamClient } from "../src/lib/services/soniox";
 import {
   compileVideoSegments,
-  computeFrameDiff,
+  computeEdgeDensity,
+  computeTileRgbDiff,
   findNearestFrame,
   getMaxContextFrames,
   getTargetVideoBitrate,
   getVideoTimeRanges,
+  hasVisualTranscriptCue,
   selectContextFrames,
 } from "../src/lib/services/videoCapture";
+import { evaluateVideoMomentDecision } from "../src/lib/services/gemini";
 import {
   buildSegmentSubtitleCues,
   buildStitchedSubtitleCues,
@@ -487,13 +490,156 @@ describe("videoCapture helpers", () => {
     assert.equal(segments[1].endTimestamp, 8000);
   });
 
-  test("computeFrameDiff detects identical, distinct, and mismatched buffers", () => {
-    const a = new Uint8ClampedArray([10, 10, 10, 255, 20, 20, 20, 255]);
-    const b = new Uint8ClampedArray([10, 10, 10, 255, 20, 20, 20, 255]);
-    const c = new Uint8ClampedArray([110, 110, 110, 255, 120, 120, 120, 255]);
-    assert.equal(computeFrameDiff(a, b), 0);
-    assert.ok(computeFrameDiff(a, c) > 99);
-    assert.equal(computeFrameDiff(a, new Uint8ClampedArray([1, 2, 3, 4])), 255);
+  test("computeTileRgbDiff detects localized, color, and corner changes uniformly", () => {
+    const w = 48;
+    const h = 27;
+    const base = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      base[i * 4] = 100;
+      base[i * 4 + 1] = 100;
+      base[i * 4 + 2] = 100;
+      base[i * 4 + 3] = 255;
+    }
+    assert.equal(computeTileRgbDiff(base, base), 0);
+    assert.equal(computeTileRgbDiff(base, new Uint8ClampedArray(4)), 255);
+
+    // Localized center edit (row 1, col 2 -> x in [16,24), y in [9,18))
+    const centerEdit = new Uint8ClampedArray(base);
+    for (let y = 9; y < 18; y++) {
+      for (let x = 16; x < 24; x++) {
+        const idx = (y * w + x) * 4;
+        centerEdit[idx] = 200; // +100 red only (color change)
+      }
+    }
+    assert.equal(computeTileRgbDiff(base, centerEdit), 100);
+
+    // Corner activity (e.g. camera action or right-side app panel) is weighted equally at 1.0
+    const bottomRightEdit = new Uint8ClampedArray(base);
+    for (let y = 18; y < 27; y++) {
+      for (let x = 40; x < 48; x++) {
+        const idx = (y * w + x) * 4;
+        bottomRightEdit[idx] = 200;
+      }
+    }
+    assert.equal(computeTileRgbDiff(base, bottomRightEdit), 100);
+
+    const topRightEdit = new Uint8ClampedArray(base);
+    for (let y = 0; y < 9; y++) {
+      for (let x = 40; x < 48; x++) {
+        const idx = (y * w + x) * 4;
+        topRightEdit[idx + 1] = 180;
+      }
+    }
+    assert.equal(computeTileRgbDiff(base, topRightEdit), 80);
+  });
+
+  test("computeEdgeDensity distinguishes blank frames from textured content", () => {
+    const w = 96;
+    const h = 54;
+    const blank = new Uint8ClampedArray(w * h * 4);
+    blank.fill(240);
+    assert.equal(computeEdgeDensity(blank, w, h), 0);
+
+    const checkerboard = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const v = (Math.floor(x / 2) + Math.floor(y / 2)) % 2 === 0 ? 0 : 255;
+        const idx = (y * w + x) * 4;
+        checkerboard[idx] = v;
+        checkerboard[idx + 1] = v;
+        checkerboard[idx + 2] = v;
+        checkerboard[idx + 3] = 255;
+      }
+    }
+    assert.ok(computeEdgeDensity(checkerboard, w, h) > 0.5);
+    assert.equal(computeEdgeDensity(new Uint8ClampedArray(4), w, h), 0);
+  });
+
+  test("hasVisualTranscriptCue detects general screen and camera visual cues", () => {
+    assert.equal(hasVisualTranscriptCue("Look at the next slide here"), true);
+    assert.equal(hasVisualTranscriptCue("Showing the product on camera"), true);
+    assert.equal(hasVisualTranscriptCue("Let me open that document window"), true);
+    assert.equal(hasVisualTranscriptCue("All unit tests pass now"), true);
+    assert.equal(hasVisualTranscriptCue("How was your weekend?"), false);
+    assert.equal(hasVisualTranscriptCue(""), false);
+    assert.equal(hasVisualTranscriptCue(undefined), false);
+  });
+
+  test("evaluateVideoMomentDecision calls GoogleClassifier with low-res frames and parses noul scores", async () => {
+    const prevFetch = globalThis.fetch;
+    let capturedUrl = "";
+    let capturedApiKey: string | null = null;
+    let capturedBody: Record<string, unknown> = {};
+    let mockNoul = { is_important_content: 0.94, is_meaningfully_new: 0.88 };
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (input instanceof Request) {
+        capturedUrl = input.url;
+        capturedApiKey = input.headers.get("x-goog-api-key");
+        capturedBody = JSON.parse(await input.clone().text());
+      } else {
+        capturedUrl = String(input);
+        capturedApiKey = new Headers(init?.headers).get("x-goog-api-key");
+        capturedBody = JSON.parse(String(init?.body ?? "{}"));
+      }
+      return new Response(
+        JSON.stringify({
+          answers: {
+            is_important_content: { noul: mockNoul.is_important_content, type: "noul" },
+            is_meaningfully_new: { noul: mockNoul.is_meaningfully_new, type: "noul" },
+          },
+          usage: { total_input_tokens: 600, total_output_tokens: 0 },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    try {
+      const approved = await evaluateVideoMomentDecision({
+        apiKey: "test-key-123",
+        model: "gemini-decision-2",
+        currentFrameDataUrl: "data:image/jpeg;base64,CURR",
+        previousFrameDataUrls: ["data:image/jpeg;base64,PREV1"],
+        source: "screen",
+        recentTranscript: "Look at this diagram",
+      });
+
+      assert.equal(
+        capturedUrl,
+        "https://generativelanguage.googleapis.com/v1beta/decisions",
+      );
+      assert.equal(capturedApiKey, "test-key-123");
+      assert.equal(capturedBody.model, "gemini-decision-2");
+      const parts = capturedBody.input as Array<{ type: string; data?: string; resolution?: string; text?: string }>;
+      assert.ok(parts.some((p) => p.text?.includes("screen capture")));
+      const images = parts.filter((p) => p.type === "image");
+      assert.equal(images.length, 2);
+      assert.equal(images[0].data, "PREV1");
+      assert.equal(images[0].resolution, "low");
+      assert.equal(images[1].data, "CURR");
+      assert.equal(images[1].resolution, "low");
+      assert.ok(parts.some((p) => p.text?.includes("Look at this diagram")));
+      assert.deepEqual(approved, {
+        shouldCapture: true,
+        isImportantProb: 0.94,
+        isNewProb: 0.88,
+      });
+
+      mockNoul = { is_important_content: 0.12, is_meaningfully_new: 0.95 };
+      const rejected = await evaluateVideoMomentDecision({
+        apiKey: "test-key-123",
+        model: "gemini-decision-1",
+        currentFrameDataUrl: "data:image/jpeg;base64,CURR2",
+        previousFrameDataUrls: [],
+        source: "camera",
+      });
+      const cameraParts = capturedBody.input as Array<{ type: string; text?: string }>;
+      assert.ok(cameraParts.some((p) => p.text?.includes("camera feed")));
+      assert.equal(capturedBody.model, "gemini-decision-1");
+      assert.equal(rejected.shouldCapture, false);
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
   });
 
   test("selectContextFrames keeps manual frames and evenly samples auto frames", () => {

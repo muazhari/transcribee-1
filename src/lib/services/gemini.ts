@@ -2,6 +2,7 @@ import {
   ChatGoogleGenerativeAI,
   type GoogleGenerativeAIChatInput,
 } from "@langchain/google-genai";
+import { GoogleClassifier } from "@langchain/google";
 import {
   SystemMessage,
   HumanMessage,
@@ -30,6 +31,28 @@ export const GEMINI_MODELS: Record<string, number> = {
 export const GEMINI_MODEL_OPTIONS = Object.keys(GEMINI_MODELS);
 
 export const GEMINI_THINKING_LEVELS = ["low", "medium", "high"];
+
+export const DEFAULT_DECISION_MODEL = "gemini-decision-2";
+export const GEMINI_DECISION_MODEL_OPTIONS = [
+  "gemini-decision-2",
+  "gemini-decision-1",
+];
+
+export interface VideoMomentDecisionInput {
+  apiKey: string;
+  model: string;
+  currentFrameDataUrl: string;
+  previousFrameDataUrls: string[];
+  source?: "screen" | "camera";
+  recentTranscript?: string;
+  signal?: AbortSignal;
+}
+
+export interface VideoMomentDecisionResult {
+  shouldCapture: boolean;
+  isImportantProb: number;
+  isNewProb: number;
+}
 
 export interface GeminiVideoFrameInput {
   timestampMs: number;
@@ -186,4 +209,88 @@ export async function askGeminiStream(
   }
 
   return fullResponse;
+}
+
+export async function evaluateVideoMomentDecision(
+  input: VideoMomentDecisionInput,
+): Promise<VideoMomentDecisionResult> {
+  const currentParsed = parseDataUrl(input.currentFrameDataUrl, "image/jpeg");
+  if (!currentParsed) {
+    throw new Error("Invalid current frame data URL.");
+  }
+
+  const sourceLabel =
+    input.source === "camera"
+      ? "camera feed"
+      : input.source === "screen"
+        ? "screen capture"
+        : "screen or camera capture";
+
+  const state: Array<string | { type: "image"; mime_type: string; data: string }> = [
+    `Evaluate whether the CURRENT video frame from a recorded ${sourceLabel} should be saved as a notable visual moment.`,
+  ];
+
+  const recentPrevious = input.previousFrameDataUrls.slice(-5);
+  if (recentPrevious.length > 0) {
+    state.push(
+      `Previously captured moments in this session (${recentPrevious.length}):`,
+    );
+    recentPrevious.forEach((dataUrl, i) => {
+      const parsed = parseDataUrl(dataUrl, "image/jpeg");
+      if (!parsed) return;
+      state.push(`Previous moment #${i + 1}:`, {
+        type: "image",
+        mime_type: parsed.mimeType,
+        data: parsed.data,
+      });
+    });
+  } else {
+    state.push("No frames have been captured yet in this session.");
+  }
+
+  const transcriptText = input.recentTranscript?.trim();
+  state.push(
+    transcriptText
+      ? `CURRENT candidate frame (speaker just said: "${transcriptText}"):`
+      : "CURRENT candidate frame:",
+    {
+      type: "image",
+      mime_type: currentParsed.mimeType,
+      data: currentParsed.data,
+    },
+  );
+
+  const classifier = new GoogleClassifier({
+    model: input.model,
+    apiKey: input.apiKey,
+    mediaResolution: "low",
+    maxRetries: 1,
+  });
+
+  const result = await classifier.invoke(
+    {
+      state,
+      questions: {
+        is_important_content: {
+          type: "noul",
+          instructions:
+            "Is the CURRENT frame a clear, usable visual moment showing meaningful screen or camera activity — such as any app, webpage, document, slide, chart, diagram, code, terminal, design, media, dialog, status change, whiteboard, physical object, product, paper/note, environment, scene, person performing an action, or demonstration? Answer FALSE only for unusable noise: blank or solid-color screens, loading spinners, empty idle desktop/lock screens, covered or pitch-dark camera lenses, or heavily blurred/unreadable mid-transition frames.",
+        },
+        is_meaningfully_new: {
+          type: "noul",
+          instructions:
+            "If no previous moments exist, answer TRUE. Otherwise, compared to ALL previously captured moments, does the CURRENT frame show a genuinely new visual state, scene, subject, action, or content (such as a new screen/app/page/window, dialog or error appearing, visual status/color change, newly added or updated text/elements, or a new camera scene, object, angle, or notable activity)? Answer FALSE if it is essentially identical to any previous moment, or differs only by tiny camera jitter/compression noise, mouse cursor movement, subtle micro-scroll, or a transient notification popup.",
+        },
+      },
+    },
+    { signal: input.signal },
+  );
+
+  const isImportantProb = result.nouls.is_important_content?.noul ?? 0;
+  const isNewProb = result.nouls.is_meaningfully_new?.noul ?? 0;
+  return {
+    shouldCapture: isImportantProb >= 0.5 && isNewProb >= 0.5,
+    isImportantProb,
+    isNewProb,
+  };
 }

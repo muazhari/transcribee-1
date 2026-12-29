@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef, useEffect, useState, useSyncExternalStore } from "react";
+import { useRef, useEffect, useState, useSyncExternalStore } from "react";
 import { useAppSelector } from "../lib/store/storeHooks";
 import { VideoFrame } from "../lib/services/db";
 import { AudioCaptureManager } from "../lib/services/audioCapture";

@@ -2,6 +2,10 @@ import { db, Transcript, VideoChunk, VideoFrame } from "./db";
 import { SCREEN_VIDEO_CONSTRAINTS } from "./audioCapture";
 import { triggerBlobDownload } from "../utils/exportUtils";
 import {
+  DEFAULT_DECISION_MODEL,
+  evaluateVideoMomentDecision,
+} from "./gemini";
+import {
   buildSegmentSubtitleCues,
   buildStitchedSubtitleCues,
   embedSubtitlesInWebm,
@@ -50,16 +54,23 @@ const MIME_CANDIDATES = [
   "video/webm",
 ];
 
-const DIFF_WIDTH = 16;
-const DIFF_HEIGHT = 9;
-const DIFF_THRESHOLD = 12;
+const DIFF_WIDTH = 48;
+const DIFF_HEIGHT = 27;
+const EDGE_WIDTH = 96;
+const EDGE_HEIGHT = 54;
+const MIN_EDGE_DENSITY = 0.01;
+const DECISION_FRAME_MAX_WIDTH = 640;
+const DECISION_JPEG_QUALITY = 0.75;
+const MAX_DECISION_HISTORY = 5;
 const MIN_AUTO_FRAME_INTERVAL_MS = 4_000;
-const MAX_AUTO_FRAME_INTERVAL_MS = 30_000;
 const SAMPLE_CHECK_INTERVAL_MS = 3_000;
 const MAX_FRAME_WIDTH = 1920;
 const JPEG_QUALITY = 0.88;
 const TIMESLICE_MS = 5_000;
 const STOP_TIMEOUT_MS = 2_000;
+
+const VISUAL_TRANSCRIPT_CUE_RE =
+  /\b(look at|show(?:ing)?|watch this|check this|as you can see|right here|over here|here is|there is|on screen|on camera|next|previous|open(?:ed)?|switch(?:ed)?|change[ds]?|result|page|tab|window|video|photo|picture|image|camera|scene|object|product|demo|sketch|drawing|paper|book|note|document|slide|chart|graph|diagram|dashboard|whiteboard|board|table|code|terminal|equation|error|fail|pass|notice)\b/i;
 
 const CAMERA_VIDEO_CONSTRAINTS: MediaTrackConstraints = {
   frameRate: { ideal: 15, max: 30 },
@@ -149,21 +160,76 @@ export function compileVideoSegments(
   return segments.sort((a, b) => a.startTimestamp - b.startTimestamp);
 }
 
-// Mean absolute RGB luma difference across a tiny RGBA buffer (0..255).
-export function computeFrameDiff(
+// Uniform tile-based max-channel RGB diff that catches localized edits, color changes, and activity anywhere in screen or camera frames.
+export function computeTileRgbDiff(
   a: Uint8ClampedArray,
   b: Uint8ClampedArray,
+  width = DIFF_WIDTH,
+  height = DIFF_HEIGHT,
+  cols = 6,
+  rows = 3,
 ): number {
-  if (a.length === 0 || b.length === 0 || a.length !== b.length) return 255;
-  const pixels = a.length / 4;
-  if (pixels === 0) return 255;
-  let sum = 0;
-  for (let i = 0; i < a.length; i += 4) {
-    const lumaA = 0.299 * a[i] + 0.587 * a[i + 1] + 0.114 * a[i + 2];
-    const lumaB = 0.299 * b[i] + 0.587 * b[i + 1] + 0.114 * b[i + 2];
-    sum += Math.abs(lumaA - lumaB);
+  if (
+    a.length === 0 ||
+    b.length === 0 ||
+    a.length !== b.length ||
+    a.length !== width * height * 4
+  ) {
+    return 255;
   }
-  return sum / pixels;
+  const tileW = Math.floor(width / cols);
+  const tileH = Math.floor(height / rows);
+  if (tileW <= 0 || tileH <= 0) return 255;
+
+  let maxTileDiff = 0;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      let sum = 0;
+      let count = 0;
+      for (let y = r * tileH; y < (r + 1) * tileH; y++) {
+        for (let x = c * tileW; x < (c + 1) * tileW; x++) {
+          const idx = (y * width + x) * 4;
+          const dr = Math.abs(a[idx] - b[idx]);
+          const dg = Math.abs(a[idx + 1] - b[idx + 1]);
+          const db = Math.abs(a[idx + 2] - b[idx + 2]);
+          sum += Math.max(dr, dg, db);
+          count++;
+        }
+      }
+      const tileDiff = sum / Math.max(1, count);
+      if (tileDiff > maxTileDiff) maxTileDiff = tileDiff;
+    }
+  }
+  return maxTileDiff;
+}
+
+// Fraction of interior pixels with sharp luma gradient; rejects blank/solid frames in <0.5ms.
+export function computeEdgeDensity(
+  rgba: Uint8ClampedArray,
+  width = EDGE_WIDTH,
+  height = EDGE_HEIGHT,
+): number {
+  if (width < 3 || height < 3 || rgba.length !== width * height * 4) return 0;
+  const luma = new Float32Array(width * height);
+  for (let i = 0; i < width * height; i++) {
+    const o = i * 4;
+    luma[i] = 0.299 * rgba[o] + 0.587 * rgba[o + 1] + 0.114 * rgba[o + 2];
+  }
+  let sharpEdges = 0;
+  const total = (width - 2) * (height - 2);
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      const idx = y * width + x;
+      const gx = Math.abs(luma[idx + 1] - luma[idx - 1]);
+      const gy = Math.abs(luma[idx + width] - luma[idx - width]);
+      if (gx + gy >= 28) sharpEdges++;
+    }
+  }
+  return sharpEdges / total;
+}
+
+export function hasVisualTranscriptCue(text?: string): boolean {
+  return Boolean(text && VISUAL_TRANSCRIPT_CUE_RE.test(text));
 }
 
 // Keep manual snapshots first, then evenly sample auto frames up to maxFrames.
@@ -467,6 +533,9 @@ export interface StartVideoCaptureOptions {
   getTimestampMs: () => number;
   existingStream?: MediaStream | null;
   audioTrack?: MediaStreamTrack | null;
+  googleApiKey?: string;
+  decisionModel?: string;
+  getRecentTranscript?: () => string;
   onFrameCaptured?: (frame: VideoFrame) => void;
   onVideoEnded?: () => void;
 }
@@ -479,8 +548,18 @@ export class VideoCaptureManager {
   private mediaRecorder: MediaRecorder | null = null;
   private offscreenVideo: HTMLVideoElement | null = null;
   private diffCanvas: HTMLCanvasElement | null = null;
+  private edgeCanvas: HTMLCanvasElement | null = null;
+  private decisionCanvas: HTMLCanvasElement | null = null;
   private captureCanvas: HTMLCanvasElement | null = null;
-  private lastDiffData: Uint8ClampedArray | null = null;
+  private lastCapturedGrid: Uint8ClampedArray | null = null;
+  private lastCheckedGrid: Uint8ClampedArray | null = null;
+  private recentCapturedDataUrls: string[] = [];
+  private googleApiKey = "";
+  private decisionModel = DEFAULT_DECISION_MODEL;
+  private source: VideoCaptureSource = "screen";
+  private getRecentTranscript: (() => string) | null = null;
+  private isEvaluatingAutoFrame = false;
+  private decisionAbortController: AbortController | null = null;
   private lastFrameCapturedAt = 0;
   private sampleTimer: ReturnType<typeof setInterval> | null = null;
   private initialFrameTimer: ReturnType<typeof setTimeout> | null = null;
@@ -504,6 +583,18 @@ export class VideoCaptureManager {
     return this.liveStream;
   }
 
+  updateDecisionConfig(config: {
+    googleApiKey?: string;
+    decisionModel?: string;
+  }): void {
+    if (config.googleApiKey !== undefined) {
+      this.googleApiKey = config.googleApiKey.trim();
+    }
+    if (config.decisionModel !== undefined) {
+      this.decisionModel = config.decisionModel.trim() || DEFAULT_DECISION_MODEL;
+    }
+  }
+
   async start(options: StartVideoCaptureOptions): Promise<MediaStream> {
     if (typeof window === "undefined") {
       throw new Error("Video capture requires a browser environment.");
@@ -518,6 +609,9 @@ export class VideoCaptureManager {
       getTimestampMs,
       existingStream,
       audioTrack,
+      googleApiKey = "",
+      decisionModel = DEFAULT_DECISION_MODEL,
+      getRecentTranscript,
       onFrameCaptured,
       onVideoEnded,
     } = options;
@@ -578,9 +672,17 @@ export class VideoCaptureManager {
     this.segmentId = crypto.randomUUID();
     this.segmentStartTimestamp = Math.max(offsetTimestamp, getTimestampMs());
     this.getTimestampMs = getTimestampMs;
+    this.source = source;
+    this.googleApiKey = googleApiKey.trim();
+    this.decisionModel = decisionModel.trim() || DEFAULT_DECISION_MODEL;
+    this.getRecentTranscript = getRecentTranscript ?? null;
     this.onFrameCaptured = onFrameCaptured ?? null;
     this.onVideoEnded = onVideoEnded ?? null;
-    this.lastDiffData = null;
+    this.lastCapturedGrid = null;
+    this.lastCheckedGrid = null;
+    this.recentCapturedDataUrls = [];
+    this.isEvaluatingAutoFrame = false;
+    this.decisionAbortController = null;
     this.lastFrameCapturedAt = 0;
     this.isCapturing = true;
 
@@ -667,9 +769,15 @@ export class VideoCaptureManager {
     this.offscreenVideo = video;
 
     const tryInitialCapture = () => {
-      if (!this.isCapturing || this.lastFrameCapturedAt > 0) return;
+      if (
+        !this.isCapturing ||
+        this.lastFrameCapturedAt > 0 ||
+        this.isEvaluatingAutoFrame
+      ) {
+        return;
+      }
       if (video.videoWidth > 0 && video.videoHeight > 0) {
-        void this.captureFrameInternal(false);
+        void this.maybeCaptureAutoFrame();
       }
     };
     video.addEventListener("loadeddata", tryInitialCapture, { once: true });
@@ -697,6 +805,23 @@ export class VideoCaptureManager {
     return this.diffCanvas;
   }
 
+  private getEdgeCanvas(): HTMLCanvasElement {
+    if (!this.edgeCanvas) {
+      const c = document.createElement("canvas");
+      c.width = EDGE_WIDTH;
+      c.height = EDGE_HEIGHT;
+      this.edgeCanvas = c;
+    }
+    return this.edgeCanvas;
+  }
+
+  private getDecisionCanvas(): HTMLCanvasElement {
+    if (!this.decisionCanvas) {
+      this.decisionCanvas = document.createElement("canvas");
+    }
+    return this.decisionCanvas;
+  }
+
   private getCaptureCanvas(): HTMLCanvasElement {
     if (!this.captureCanvas) {
       this.captureCanvas = document.createElement("canvas");
@@ -704,9 +829,52 @@ export class VideoCaptureManager {
     return this.captureCanvas;
   }
 
+  private renderDecisionThumbnail(video: HTMLVideoElement): string | null {
+    if (video.videoWidth === 0 || video.videoHeight === 0) return null;
+    const scale = Math.min(1, DECISION_FRAME_MAX_WIDTH / video.videoWidth);
+    const width = Math.max(1, Math.round(video.videoWidth * scale));
+    const height = Math.max(1, Math.round(video.videoHeight * scale));
+    const canvas = this.getDecisionCanvas();
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "medium";
+    ctx.drawImage(video, 0, 0, width, height);
+    return canvas.toDataURL("image/jpeg", DECISION_JPEG_QUALITY);
+  }
+
+  private readDiffGrid(video: HTMLVideoElement): Uint8ClampedArray | null {
+    const diffCanvas = this.getDiffCanvas();
+    const ctx = diffCanvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(video, 0, 0, DIFF_WIDTH, DIFF_HEIGHT);
+    return new Uint8ClampedArray(
+      ctx.getImageData(0, 0, DIFF_WIDTH, DIFF_HEIGHT).data,
+    );
+  }
+
+  private readEdgeDensity(video: HTMLVideoElement): number {
+    const edgeCanvas = this.getEdgeCanvas();
+    const ctx = edgeCanvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return 1;
+    ctx.drawImage(video, 0, 0, EDGE_WIDTH, EDGE_HEIGHT);
+    const data = ctx.getImageData(0, 0, EDGE_WIDTH, EDGE_HEIGHT).data;
+    return computeEdgeDensity(data, EDGE_WIDTH, EDGE_HEIGHT);
+  }
+
   private async maybeCaptureAutoFrame(): Promise<void> {
     const video = this.offscreenVideo;
-    if (!video || video.videoWidth === 0 || video.videoHeight === 0) return;
+    if (
+      !this.isCapturing ||
+      this.isEvaluatingAutoFrame ||
+      !video ||
+      video.videoWidth === 0 ||
+      video.videoHeight === 0
+    ) {
+      return;
+    }
 
     const now = Date.now();
     const elapsed = now - this.lastFrameCapturedAt;
@@ -714,30 +882,91 @@ export class VideoCaptureManager {
       return;
     }
 
-    const diffCanvas = this.getDiffCanvas();
-    const ctx = diffCanvas.getContext("2d", { willReadFrequently: true });
-    if (!ctx) return;
+    // Stage 1A: Skip blank / empty solid-color frames locally
+    if (this.readEdgeDensity(video) < MIN_EDGE_DENSITY) {
+      return;
+    }
 
-    ctx.drawImage(video, 0, 0, DIFF_WIDTH, DIFF_HEIGHT);
-    const currentData = ctx.getImageData(0, 0, DIFF_WIDTH, DIFF_HEIGHT).data;
+    // Stage 1B: Uniform tile-based RGB diff gate (catches localized changes, color shifts, and activity anywhere in screen or camera frames)
+    const currentGrid = this.readDiffGrid(video);
+    if (!currentGrid) return;
 
-    const diff = this.lastDiffData
-      ? computeFrameDiff(this.lastDiffData, currentData)
+    const useDecisionApi = Boolean(this.googleApiKey && this.decisionModel);
+    const recentTranscript = this.getRecentTranscript?.().trim() || "";
+    const hasCue = hasVisualTranscriptCue(recentTranscript);
+    const gateThreshold = useDecisionApi ? (hasCue ? 2.5 : 8) : hasCue ? 10 : 16;
+
+    const diffFromCaptured = this.lastCapturedGrid
+      ? computeTileRgbDiff(this.lastCapturedGrid, currentGrid)
       : 255;
+    if (this.lastCapturedGrid !== null && diffFromCaptured < gateThreshold) {
+      return;
+    }
 
-    const shouldCapture =
-      this.lastFrameCapturedAt === 0 ||
-      diff >= DIFF_THRESHOLD ||
-      elapsed >= MAX_AUTO_FRAME_INTERVAL_MS;
+    // Avoid re-calling Decision API on the same unchanged frame that was already rejected
+    if (this.lastCheckedGrid !== null) {
+      const diffFromChecked = computeTileRgbDiff(
+        this.lastCheckedGrid,
+        currentGrid,
+      );
+      if (diffFromChecked < gateThreshold) {
+        return;
+      }
+    }
 
-    if (shouldCapture) {
-      this.lastDiffData = new Uint8ClampedArray(currentData);
-      await this.captureFrameInternal(false);
+    if (!useDecisionApi) {
+      this.lastCheckedGrid = currentGrid;
+      await this.captureFrameInternal(false, currentGrid);
+      return;
+    }
+
+    // Stage 2: Gemini Decision API on surviving candidate frames only
+    const candidateDataUrl = this.renderDecisionThumbnail(video);
+    if (!candidateDataUrl) return;
+
+    this.isEvaluatingAutoFrame = true;
+    const controller = new AbortController();
+    this.decisionAbortController = controller;
+
+    try {
+      const decision = await evaluateVideoMomentDecision({
+        apiKey: this.googleApiKey,
+        model: this.decisionModel,
+        currentFrameDataUrl: candidateDataUrl,
+        previousFrameDataUrls: this.recentCapturedDataUrls,
+        source: this.source,
+        recentTranscript,
+        signal: controller.signal,
+      });
+
+      if (!this.isCapturing || controller.signal.aborted) return;
+      this.lastCheckedGrid = currentGrid;
+
+      if (decision.shouldCapture) {
+        await this.captureFrameInternal(false, currentGrid, candidateDataUrl);
+      }
+    } catch (err: unknown) {
+      if (!this.isCapturing || controller.signal.aborted) return;
+      console.warn(
+        "Gemini Decision API failed, falling back to local rule check:",
+        err,
+      );
+      this.lastCheckedGrid = currentGrid;
+      if (this.lastFrameCapturedAt === 0 || diffFromCaptured >= 16) {
+        await this.captureFrameInternal(false, currentGrid, candidateDataUrl);
+      }
+    } finally {
+      if (this.decisionAbortController === controller) {
+        this.decisionAbortController = null;
+      }
+      this.isEvaluatingAutoFrame = false;
     }
   }
 
   private async captureFrameInternal(
     isManual: boolean,
+    precomputedGrid?: Uint8ClampedArray | null,
+    precomputedThumbnail?: string | null,
   ): Promise<VideoFrame | null> {
     const video = this.offscreenVideo;
     if (!video || !this.sessionId) return null;
@@ -758,14 +987,18 @@ export class VideoCaptureManager {
     ctx.drawImage(video, 0, 0, width, height);
     const dataUrl = canvas.toDataURL("image/jpeg", JPEG_QUALITY);
 
-    // Update diff baseline after any capture so manual snapshots also reset drift detection
-    const diffCanvas = this.getDiffCanvas();
-    const diffCtx = diffCanvas.getContext("2d", { willReadFrequently: true });
-    if (diffCtx) {
-      diffCtx.drawImage(video, 0, 0, DIFF_WIDTH, DIFF_HEIGHT);
-      this.lastDiffData = new Uint8ClampedArray(
-        diffCtx.getImageData(0, 0, DIFF_WIDTH, DIFF_HEIGHT).data,
-      );
+    // Update diff baseline & Decision history ring buffer after any capture (including manual snapshots)
+    const grid = precomputedGrid ?? this.readDiffGrid(video);
+    if (grid) {
+      this.lastCapturedGrid = grid;
+      this.lastCheckedGrid = grid;
+    }
+    const thumbUrl = precomputedThumbnail ?? this.renderDecisionThumbnail(video);
+    if (thumbUrl) {
+      this.recentCapturedDataUrls = [
+        ...this.recentCapturedDataUrls.slice(-(MAX_DECISION_HISTORY - 1)),
+        thumbUrl,
+      ];
     }
 
     const timestamp = Math.max(
@@ -835,6 +1068,11 @@ export class VideoCaptureManager {
       clearTimeout(this.initialFrameTimer);
       this.initialFrameTimer = null;
     }
+    if (this.decisionAbortController) {
+      this.decisionAbortController.abort();
+      this.decisionAbortController = null;
+    }
+    this.isEvaluatingAutoFrame = false;
 
     if (this.videoTrack && this.handleTrackEndedBound) {
       this.videoTrack.removeEventListener("ended", this.handleTrackEndedBound);
@@ -883,7 +1121,13 @@ export class VideoCaptureManager {
     this.sessionId = null;
     this.segmentId = null;
     this.segmentStartTimestamp = 0;
-    this.lastDiffData = null;
+    this.lastCapturedGrid = null;
+    this.lastCheckedGrid = null;
+    this.recentCapturedDataUrls = [];
+    this.googleApiKey = "";
+    this.decisionModel = DEFAULT_DECISION_MODEL;
+    this.source = "screen";
+    this.getRecentTranscript = null;
     this.lastFrameCapturedAt = 0;
     this.getTimestampMs = null;
     this.onFrameCaptured = null;

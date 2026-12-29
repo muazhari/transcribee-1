@@ -1,5 +1,3 @@
-import React from "react";
-
 interface TokenMeterProps {
   tokenCount: number;
   tokenLimit: number;

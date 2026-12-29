@@ -1,5 +1,6 @@
 import { createSlice, PayloadAction } from "@reduxjs/toolkit";
 import {
+  DEFAULT_DECISION_MODEL,
   DEFAULT_GEMINI_MODEL,
   DEFAULT_GEMINI_THINKING_LEVEL,
 } from "../../services/gemini";
@@ -9,6 +10,7 @@ export interface ConfigState {
   googleApiKey: string;
   aiModel: string;
   aiThinkingLevel: string;
+  decisionModel: string;
   transcriptionModel: string;
   languageHints: string[];
   enableEndpointDetection: boolean;
@@ -29,6 +31,7 @@ export const initialConfigState: ConfigState = {
   googleApiKey: "",
   aiModel: DEFAULT_GEMINI_MODEL,
   aiThinkingLevel: DEFAULT_GEMINI_THINKING_LEVEL,
+  decisionModel: DEFAULT_DECISION_MODEL,
   transcriptionModel: "stt-rt-v6",
   languageHints: ["en", "id"],
   enableEndpointDetection: true,

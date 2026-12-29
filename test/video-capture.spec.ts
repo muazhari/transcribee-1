@@ -1527,4 +1527,135 @@ test.describe("Video Capture Suite", () => {
     );
     await expect(fsControls).toBeVisible();
   });
+
+  test("gates auto video moments with configured Decision Model, avoids re-querying rejected frames, and falls back to local rules without Google API key", async ({
+    page,
+  }) => {
+    await setupMockEnvironment(page, {
+      seedConfig: {
+        enableVideoCapture: true,
+        videoCaptureSource: "screen",
+        audioRouting: "mic-only",
+        googleApiKey: "decision-test-key",
+        decisionModel: "gemini-decision-2",
+      },
+    });
+    await page.goto("/");
+
+    // Configure decision model in Settings drawer before recording
+    await page.locator('button[title="Open Settings"]').click();
+    const decisionInput = page.locator('input[name="decisionModel"]');
+    await expect(decisionInput).toHaveValue("gemini-decision-2");
+    await decisionInput.click();
+    await page
+      .getByRole("option", { name: "gemini-decision-1", exact: true })
+      .click();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+
+    // Script Decision API responses: 1st approved (initial slide), 2nd rejected (noise), 3rd approved (new slide)
+    await page.evaluate(() => {
+      let callIdx = 0;
+      (window as any).__mockDecisionHandler = () => {
+        callIdx++;
+        if (callIdx === 1) return { isImportant: 0.96, isNew: 0.99 };
+        if (callIdx === 2) return { isImportant: 0.08, isNew: 0.9 };
+        return { isImportant: 0.94, isNew: 0.92 };
+      };
+    });
+
+    await page.getByRole("button", { name: "+ New Session" }).click();
+    await page.getByRole("button", { name: /🎙️ Start Recording/i }).click();
+    await expect(page.getByText("GOOD", { exact: true })).toBeVisible();
+
+    // Initial slide approved via configured gemini-decision-1
+    await expect(
+      page.getByRole("button", { name: /Video Moments \(1\)/i }),
+    ).toBeVisible({ timeout: 5000 });
+    await expect
+      .poll(() =>
+        page.evaluate(() => (window as any).__decisionRequests.length),
+      )
+      .toBe(1);
+
+    const firstReq = await page.evaluate(
+      () => (window as any).__decisionRequests[0],
+    );
+    expect(firstReq.model).toBe("gemini-decision-1");
+    expect(firstReq.apiKey).toBe("decision-test-key");
+    expect(firstReq.imageCount).toBe(1);
+
+    // Draw a new screen that Decision API rejects -> stays at 1 moment and does NOT re-call Decision while unchanged
+    await page.waitForTimeout(4200);
+    await page.evaluate(() => {
+      (window as any).__drawMockScreen?.("Loading Spinner", "#1e293b");
+    });
+
+    await expect
+      .poll(() => page.evaluate(() => (window as any).__decisionRequests.length), {
+        timeout: 6000,
+      })
+      .toBe(2);
+    await expect(
+      page.getByRole("button", { name: /Video Moments \(1\)/i }),
+    ).toBeVisible();
+
+    // Wait past another 3s tick on the same rejected frame -> no duplicate API call
+    await page.waitForTimeout(3500);
+    expect(
+      await page.evaluate(() => (window as any).__decisionRequests.length),
+    ).toBe(2);
+
+    // Draw an important new slide -> Decision API approves with previous frame context -> becomes 2 moments
+    await page.evaluate(() => {
+      (window as any).__drawMockScreen?.("Slide 2: KPIs", "#065f46");
+    });
+    await expect
+      .poll(() => page.evaluate(() => (window as any).__decisionRequests.length), {
+        timeout: 6000,
+      })
+      .toBe(3);
+    await expect(
+      page.getByRole("button", { name: /Video Moments \(2\)/i }),
+    ).toBeVisible({ timeout: 5000 });
+
+    const thirdReq = await page.evaluate(
+      () => (window as any).__decisionRequests[2],
+    );
+    expect(thirdReq.imageCount).toBe(2);
+
+    // Ensure /v1beta/decisions requests never polluted __geminiRequests
+    expect(
+      await page.evaluate(() => (window as any).__geminiRequests.length),
+    ).toBe(0);
+
+    await page.getByRole("button", { name: /⏹️ Stop Recording/i }).click();
+
+    // Fallback check: clear Google API key -> local rule-based auto-capture still works with 0 Decision calls
+    const countBeforeFallback = await page.evaluate(
+      () => (window as any).__decisionRequests.length,
+    );
+    await page.locator('button[title="Open Settings"]').click();
+    await page.getByPlaceholder("Enter Google AI API Key").fill("");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+
+    await page.getByRole("button", { name: "+ New Session" }).click();
+    await page.getByRole("button", { name: /🎙️ Start Recording/i }).click();
+    await expect(
+      page.getByRole("button", { name: /Video Moments \(1\)/i }),
+    ).toBeVisible({ timeout: 5000 });
+
+    await page.waitForTimeout(4200);
+    await page.evaluate(() => {
+      (window as any).__drawMockScreen?.("Slide 3: Fallback", "#991b1b");
+    });
+    await expect(
+      page.getByRole("button", { name: /Video Moments \(2\)/i }),
+    ).toBeVisible({ timeout: 6000 });
+
+    expect(
+      await page.evaluate(() => (window as any).__decisionRequests.length),
+    ).toBe(countBeforeFallback);
+
+    await page.getByRole("button", { name: /⏹️ Stop Recording/i }).click();
+  });
 });

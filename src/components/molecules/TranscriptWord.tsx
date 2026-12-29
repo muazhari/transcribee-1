@@ -1,5 +1,4 @@
 import { formatMsToTime } from "@/lib/utils/transcriptUtils";
-import React from "react";
 
 export interface TranscriptWordProps {
   word: string;
