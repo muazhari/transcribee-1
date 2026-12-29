@@ -124,6 +124,7 @@ export function useRecordingSession(openSettings: () => void) {
         audioTrack: audioCaptureManager.getMixedAudioTrack(),
         googleApiKey: store.getState().config.googleApiKey,
         decisionModel: store.getState().config.decisionModel,
+        momentMethod: store.getState().config.videoMomentsMethod,
         getRecentTranscript: () =>
           store
             .getState()
@@ -441,11 +442,13 @@ export function useRecordingSession(openSettings: () => void) {
 
       if (
         prev.googleApiKey !== next.googleApiKey ||
-        prev.decisionModel !== next.decisionModel
+        prev.decisionModel !== next.decisionModel ||
+        prev.videoMomentsMethod !== next.videoMomentsMethod
       ) {
         videoCaptureManager.updateDecisionConfig({
           googleApiKey: next.googleApiKey,
           decisionModel: next.decisionModel,
+          momentMethod: next.videoMomentsMethod,
         });
       }
 

@@ -4,6 +4,7 @@ import {
   DEFAULT_GEMINI_MODEL,
   DEFAULT_GEMINI_THINKING_LEVEL,
 } from "../../services/gemini";
+import type { VideoMomentsMethod } from "../../services/videoCapture";
 
 export interface ConfigState {
   sonioxApiKey: string;
@@ -24,6 +25,7 @@ export interface ConfigState {
   enableKeepAwake: boolean;
   enableVideoCapture: boolean;
   videoCaptureSource: "screen" | "camera";
+  videoMomentsMethod: VideoMomentsMethod;
 }
 
 export const initialConfigState: ConfigState = {
@@ -45,6 +47,7 @@ export const initialConfigState: ConfigState = {
   enableKeepAwake: true,
   enableVideoCapture: false,
   videoCaptureSource: "screen",
+  videoMomentsMethod: "auto",
 };
 
 export const configSlice = createSlice({

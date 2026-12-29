@@ -1730,4 +1730,90 @@ test.describe("Video Capture Suite", () => {
 
     await page.getByRole("button", { name: /⏹️ Stop Recording/i }).click();
   });
+
+  test("respects explicit video moments method selections (local-only and decision-api)", async ({
+    page,
+  }) => {
+    await setupMockEnvironment(page, {
+      seedConfig: {
+        enableVideoCapture: true,
+        videoCaptureSource: "screen",
+        audioRouting: "mic-only",
+        googleApiKey: "decision-mode-key",
+        decisionModel: "gemini-decision-2",
+        videoMomentsMethod: "local-only",
+      },
+    });
+    await page.goto("/");
+
+    // Rule-based (Offline) skips Decision API even when Google API key is configured
+    await page.getByRole("button", { name: "+ New Session" }).click();
+    await page.getByRole("button", { name: /🎙️ Start Recording/i }).click();
+
+    const badge = page.getByTestId("video-moment-method-badge");
+    await expect(badge).toContainText("Local Rules");
+    await expect(
+      page.getByRole("button", { name: /Video Moments \(1\)/i }),
+    ).toBeVisible({ timeout: 5000 });
+    expect(
+      await page.evaluate(() => (window as any).__decisionRequests.length),
+    ).toBe(0);
+
+    // Switch live to Gemini Decision (Online) where the API errors -> no local fallback capture
+    await page.evaluate(() => {
+      (window as any).__mockDecisionHandler = () => ({ status: 500 });
+    });
+    await page.locator('button[title="Open Settings"]').click();
+    await page
+      .locator('select[name="videoMomentsMethod"]')
+      .selectOption("decision-api");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+
+    await expect(badge).toContainText("gemini-decision-2");
+    await page.waitForTimeout(4200);
+    await page.evaluate(() => {
+      (window as any).__drawMockScreen?.("Slide 2: Online Only Error", "#1e3a8a");
+    });
+
+    await expect
+      .poll(() =>
+        page.evaluate(() => (window as any).__decisionRequests.length),
+      )
+      .toBeGreaterThanOrEqual(1);
+    await expect(
+      page.getByText(
+        /Video Moments Error:.*gemini-decision-2 failed.*auto-capture skipped\./i,
+      ),
+    ).toBeVisible({ timeout: 6000 });
+    await expect(
+      page.getByRole("button", { name: /Video Moments \(1\)/i }),
+    ).toBeVisible();
+
+    const countAfterError = await page.evaluate(
+      () => (window as any).__decisionRequests.length,
+    );
+    expect(countAfterError).toBeGreaterThanOrEqual(1);
+
+    await page.getByRole("button", { name: /⏹️ Stop Recording/i }).click();
+
+    // Online-only without Google API key reports missing key and skips auto-capture
+    await page.locator('button[title="Open Settings"]').click();
+    await page.getByPlaceholder("Enter Google AI API Key").fill("");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+
+    await page.getByRole("button", { name: "+ New Session" }).click();
+    await page.getByRole("button", { name: /🎙️ Start Recording/i }).click();
+    await expect(
+      page.getByText(/Google AI API key is missing.*auto-capture skipped\./i),
+    ).toBeVisible({ timeout: 5000 });
+    await page.waitForTimeout(1000);
+    await expect(
+      page.getByRole("button", { name: /Video Moments \(/i }),
+    ).toHaveCount(0);
+    expect(
+      await page.evaluate(() => (window as any).__decisionRequests.length),
+    ).toBe(countAfterError);
+
+    await page.getByRole("button", { name: /⏹️ Stop Recording/i }).click();
+  });
 });

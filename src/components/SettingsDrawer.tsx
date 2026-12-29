@@ -154,6 +154,7 @@ const settingsFormSchema = z.object({
   audioRouting: z.enum(["mix", "mic-only", "speaker-only"]),
   enableKeepAwake: z.boolean(),
   videoCaptureSource: z.enum(["screen", "camera"]),
+  videoMomentsMethod: z.enum(["auto", "decision-api", "local-only"]),
 });
 
 type SettingsFormValues = z.infer<typeof settingsFormSchema>;
@@ -190,6 +191,7 @@ export default function SettingsDrawer({
       ...config,
       aiThinkingLevel: config.aiThinkingLevel ?? DEFAULT_GEMINI_THINKING_LEVEL,
       decisionModel: config.decisionModel || DEFAULT_DECISION_MODEL,
+      videoMomentsMethod: config.videoMomentsMethod ?? "auto",
     }),
     [config],
   );
@@ -508,6 +510,18 @@ export default function SettingsDrawer({
               },
             ]}
             {...register("videoCaptureSource")}
+          />
+
+          {/* Video Moments Method */}
+          <Select
+            label="Video Moments Method"
+            error={errors.videoMomentsMethod?.message}
+            options={[
+              { value: "auto", label: "Auto" },
+              { value: "decision-api", label: "Gemini Decision (Online)" },
+              { value: "local-only", label: "Rule-based (Offline)" },
+            ]}
+            {...register("videoMomentsMethod")}
           />
 
           {/* Save Button */}

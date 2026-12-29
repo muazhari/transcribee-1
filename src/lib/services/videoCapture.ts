@@ -41,6 +41,8 @@ export function getMaxContextFrames(
 
 export type VideoCaptureSource = "screen" | "camera";
 
+export type VideoMomentsMethod = "auto" | "decision-api" | "local-only";
+
 export type VideoMomentMethod = "decision-api" | "local-only" | "local-fallback";
 
 export interface VideoMomentStatus {
@@ -692,6 +694,7 @@ export interface StartVideoCaptureOptions {
   audioTrack?: MediaStreamTrack | null;
   googleApiKey?: string;
   decisionModel?: string;
+  momentMethod?: VideoMomentsMethod;
   getRecentTranscript?: () => string;
   onFrameCaptured?: (frame: VideoFrame) => void;
   onVideoEnded?: () => void;
@@ -716,6 +719,7 @@ export class VideoCaptureManager {
   private recentCapturedDataUrls: string[] = [];
   private googleApiKey = "";
   private decisionModel = DEFAULT_DECISION_MODEL;
+  private momentMethod: VideoMomentsMethod = "auto";
   private source: VideoCaptureSource = "screen";
   private momentStatus: VideoMomentStatus | null = null;
   private getRecentTranscript: (() => string) | null = null;
@@ -767,9 +771,31 @@ export class VideoCaptureManager {
     return cleaned.length > 120 ? `${cleaned.slice(0, 117)}...` : cleaned;
   }
 
+  private getConfiguredMomentStatus(): VideoMomentStatus {
+    if (this.momentMethod === "local-only") {
+      return { method: "local-only", fallbackReason: null };
+    }
+    if (this.googleApiKey && this.decisionModel) {
+      return {
+        method: "decision-api",
+        model: this.decisionModel,
+        fallbackReason: null,
+      };
+    }
+    if (this.momentMethod === "decision-api") {
+      return {
+        method: "decision-api",
+        model: this.decisionModel,
+        fallbackReason: "Google AI API key is missing",
+      };
+    }
+    return { method: "local-only", fallbackReason: null };
+  }
+
   updateDecisionConfig(config: {
     googleApiKey?: string;
     decisionModel?: string;
+    momentMethod?: VideoMomentsMethod;
   }): void {
     if (config.googleApiKey !== undefined) {
       this.googleApiKey = config.googleApiKey.trim();
@@ -777,19 +803,15 @@ export class VideoCaptureManager {
     if (config.decisionModel !== undefined) {
       this.decisionModel = config.decisionModel.trim() || DEFAULT_DECISION_MODEL;
     }
-    if (this.isCapturing) {
-      if (this.googleApiKey && this.decisionModel) {
-        this.emitMomentStatus({
-          method: "decision-api",
-          model: this.decisionModel,
-          fallbackReason: null,
-        });
-      } else {
-        this.emitMomentStatus({
-          method: "local-only",
-          fallbackReason: null,
-        });
+    if (config.momentMethod !== undefined) {
+      this.momentMethod = config.momentMethod;
+      if (this.momentMethod === "local-only") {
+        this.decisionAbortController?.abort();
+        this.decisionAbortController = null;
       }
+    }
+    if (this.isCapturing) {
+      this.emitMomentStatus(this.getConfiguredMomentStatus());
     }
   }
 
@@ -809,6 +831,7 @@ export class VideoCaptureManager {
       audioTrack,
       googleApiKey = "",
       decisionModel = DEFAULT_DECISION_MODEL,
+      momentMethod = "auto",
       getRecentTranscript,
       onFrameCaptured,
       onVideoEnded,
@@ -874,6 +897,7 @@ export class VideoCaptureManager {
     this.source = source;
     this.googleApiKey = googleApiKey.trim();
     this.decisionModel = decisionModel.trim() || DEFAULT_DECISION_MODEL;
+    this.momentMethod = momentMethod;
     this.getRecentTranscript = getRecentTranscript ?? null;
     this.onFrameCaptured = onFrameCaptured ?? null;
     this.onVideoEnded = onVideoEnded ?? null;
@@ -888,18 +912,7 @@ export class VideoCaptureManager {
     this.decisionAbortController = null;
     this.lastFrameCapturedAt = 0;
     this.isCapturing = true;
-    this.emitMomentStatus(
-      this.googleApiKey && this.decisionModel
-        ? {
-            method: "decision-api",
-            model: this.decisionModel,
-            fallbackReason: null,
-          }
-        : {
-            method: "local-only",
-            fallbackReason: null,
-          },
-    );
+    this.emitMomentStatus(this.getConfiguredMomentStatus());
 
     // Use addEventListener so we never clobber AudioCaptureManager's onended handler on borrowed streams
     const handleEnded = () => {
@@ -1106,9 +1119,18 @@ export class VideoCaptureManager {
     const currentGrid = this.readDiffGrid(video);
     if (!currentGrid) return;
 
-    const useDecisionApi = Boolean(this.googleApiKey && this.decisionModel);
+    const hasDecisionCredentials = Boolean(
+      this.googleApiKey && this.decisionModel,
+    );
+    const useDecisionApi =
+      this.momentMethod !== "local-only" && hasDecisionCredentials;
     const recentTranscript = this.getRecentTranscript?.().trim() || "";
     const hasCue = hasVisualTranscriptCue(recentTranscript);
+
+    if (this.momentMethod === "decision-api" && !hasDecisionCredentials) {
+      this.emitMomentStatus(this.getConfiguredMomentStatus());
+      return;
+    }
 
     if (!useDecisionApi) {
       this.emitMomentStatus({
@@ -1196,6 +1218,18 @@ export class VideoCaptureManager {
       }
     } catch (err: unknown) {
       if (!this.isCapturing || controller.signal.aborted) return;
+      const reason = this.formatFallbackReason(err);
+      if (this.momentMethod === "decision-api") {
+        console.warn("Gemini Decision API failed (online-only mode):", err);
+        this.emitMomentStatus({
+          method: "decision-api",
+          model: this.decisionModel,
+          fallbackReason: reason,
+        });
+        this.lastCheckedGrid = currentGrid;
+        this.lastCheckedEdgeDensity = quality.edgeDensity;
+        return;
+      }
       console.warn(
         "Gemini Decision API failed, falling back to local rule check:",
         err,
@@ -1203,7 +1237,7 @@ export class VideoCaptureManager {
       this.emitMomentStatus({
         method: "local-fallback",
         model: this.decisionModel,
-        fallbackReason: this.formatFallbackReason(err),
+        fallbackReason: reason,
       });
       const localEval = evaluateLocalVideoMoment({
         currentGrid,

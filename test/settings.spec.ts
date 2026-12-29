@@ -300,4 +300,41 @@ test.describe("Settings & Audio Routing Suite", () => {
       page.getByRole("button", { name: /🎙️ Start Recording/i }),
     ).toBeVisible();
   });
+
+  test("defaults video moments method to auto and persists selections", async ({
+    page,
+  }) => {
+    await setupMockEnvironment(page, { seedConfig: true });
+    await page.goto("/");
+
+    await page.locator('button[title="Open Settings"]').click();
+    const methodSelect = page.locator('select[name="videoMomentsMethod"]');
+    await expect(methodSelect).toHaveValue("auto");
+
+    await methodSelect.selectOption("local-only");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect
+      .poll(async () =>
+        page.evaluate(
+          () =>
+            JSON.parse(localStorage.getItem("transcribee:config") || "{}")
+              .videoMomentsMethod,
+        ),
+      )
+      .toBe("local-only");
+
+    await page.locator('button[title="Open Settings"]').click();
+    await expect(methodSelect).toHaveValue("local-only");
+    await methodSelect.selectOption("decision-api");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect
+      .poll(async () =>
+        page.evaluate(
+          () =>
+            JSON.parse(localStorage.getItem("transcribee:config") || "{}")
+              .videoMomentsMethod,
+        ),
+      )
+      .toBe("decision-api");
+  });
 });

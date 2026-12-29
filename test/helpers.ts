@@ -31,6 +31,7 @@ export interface MockConfigOverrides {
   enableKeepAwake?: boolean;
   enableVideoCapture?: boolean;
   videoCaptureSource?: "screen" | "camera";
+  videoMomentsMethod?: "auto" | "decision-api" | "local-only";
 }
 
 export interface SetupMockOptions {
@@ -133,6 +134,7 @@ export async function setupMockEnvironment(
           enableKeepAwake: true,
           enableVideoCapture: false,
           videoCaptureSource: "screen",
+          videoMomentsMethod: "auto",
           ...(typeof seedCfg === "object" ? seedCfg : {}),
         };
         window.localStorage.setItem(

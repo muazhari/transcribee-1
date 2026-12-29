@@ -218,6 +218,16 @@ export default function TranscriptPanel({
         </WarningBanner>
       )}
 
+      {isCapturingVideo &&
+        videoMomentStatus?.method === "decision-api" &&
+        videoMomentStatus.fallbackReason && (
+          <WarningBanner type="warning">
+            <strong>Video Moments Error:</strong>{" "}
+            {videoMomentStatus.model ?? "Decision API"} failed (
+            {videoMomentStatus.fallbackReason}) — auto-capture skipped.
+          </WarningBanner>
+        )}
+
       {/* Live Video Preview Bar */}
       {isCapturingVideo && (
         <div className="px-4 sm:px-6 py-3 border-b border-white/10 bg-neutral-950/70 flex flex-col gap-2 shrink-0">
@@ -235,21 +245,26 @@ export default function TranscriptPanel({
                   data-testid="video-moment-method-badge"
                   title={
                     videoMomentStatus.method === "decision-api"
-                      ? `Video moments evaluated with ${videoMomentStatus.model ?? "Decision API"}`
+                      ? videoMomentStatus.fallbackReason
+                        ? `${videoMomentStatus.model ?? "Decision API"} failed: ${videoMomentStatus.fallbackReason}`
+                        : `Video moments evaluated with ${videoMomentStatus.model ?? "Decision API"}`
                       : videoMomentStatus.method === "local-fallback"
                         ? `${videoMomentStatus.model ?? "Decision API"} failed${videoMomentStatus.fallbackReason ? `: ${videoMomentStatus.fallbackReason}` : ""} — fell back to local rule-based detection`
-                        : "Video moments evaluated locally (no Google API key configured)"
+                        : "Video moments evaluated locally using rule-based detection"
                   }
                   className={`px-1.5 py-0.5 rounded border text-[0.625rem] font-semibold whitespace-nowrap ${
-                    videoMomentStatus.method === "decision-api"
+                    videoMomentStatus.method === "decision-api" &&
+                    !videoMomentStatus.fallbackReason
                       ? "bg-violet-950/60 border-violet-500/40 text-violet-200"
-                      : videoMomentStatus.method === "local-fallback"
+                      : videoMomentStatus.method === "local-fallback" ||
+                          (videoMomentStatus.method === "decision-api" &&
+                            videoMomentStatus.fallbackReason)
                         ? "bg-orange-950/60 border-orange-500/40 text-orange-200"
                         : "bg-neutral-800 border-white/10 text-neutral-300"
                   }`}
                 >
                   {videoMomentStatus.method === "decision-api"
-                    ? `✨ ${videoMomentStatus.model ?? "Decision AI"}`
+                    ? `${videoMomentStatus.fallbackReason ? "⚠️" : "✨"} ${videoMomentStatus.model ?? "Decision AI"}`
                     : videoMomentStatus.method === "local-fallback"
                       ? "⚠️ Local Fallback"
                       : "⚡ Local Rules"}
